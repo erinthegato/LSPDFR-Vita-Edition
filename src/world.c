@@ -23,6 +23,8 @@ static int *cell_list[GRID_N * GRID_N]; static int cell_n[GRID_N * GRID_N], cell
 static int tris, lit_tris;
 #define MAX_LAMPS 256
 static V3 lamps[MAX_LAMPS]; static int nlamps;
+#define MAX_SIGNALS 128
+static Signal signals[MAX_SIGNALS]; static int nsignals;
 
 V3 STATION_SPAWN = {540.0f, 0.0f, 700.0f + LANE_OFF};
 float STATION_YAW = PI / 2;
@@ -192,6 +194,47 @@ static void streetlight(float x, float z, float dx, float dz) {
   mb_box(b, x + dx * 2.5f - 0.35f, 6.8f, z + dz * 2.5f - 0.35f, x + dx * 2.5f + 0.35f, 7.05f, z + dz * 2.5f + 0.35f, 0xE8E2C8);
   if (nlamps < MAX_LAMPS) lamps[nlamps++] = v3(x + dx * 2.5f, 6.75f, z + dz * 2.5f);
   add_box(x - 0.25f, z - 0.25f, x + 0.25f, z + 0.25f);
+}
+
+/* traffic lights: a pole on the corner with one head for each road; the lit bulb is a glow drawn each frame */
+static int has_signal(int ni, int nj) { return ni >= 1 && ni <= NBX - 1 && nj >= 1 && nj <= NBZ - 1; }
+
+float signal_phase(int ni, int nj, float t) {
+  float ph = fmodf(t + (float)((ni * 5 + nj * 11) % 26), SIG_CYCLE);
+  return ph < 0 ? ph + SIG_CYCLE : ph;
+}
+int signal_state(int ni, int nj, int axis, float t) {
+  float ph;
+  if (!has_signal(ni, nj)) return SIG_NONE;
+  ph = signal_phase(ni, nj, t);
+  if (axis == 0) return ph < 10.0f ? SIG_GREEN : ph < 12.5f ? SIG_YELLOW : SIG_RED;
+  return ph >= 13.0f && ph < 23.0f ? SIG_GREEN : ph >= 23.0f && ph < 25.5f ? SIG_YELLOW : SIG_RED;
+}
+int world_signals(const Signal **out) { *out = signals; return nsignals; }
+
+static void traffic_signal(int ni, int nj) {
+  float px = ni * BLOCK - ROAD_HALF - 1.0f, pz = nj * BLOCK - ROAD_HALF - 1.0f;
+  MeshB *b = mb_at(px, pz, T_WHITE);
+  Signal *sg;
+  int k;
+  mb_box(b, px - 0.12f, CURB, pz - 0.12f, px + 0.12f, 5.3f, pz + 0.12f, 0x4A4C50);
+  for (k = 0; k < 2; k++) {   /* k 0: the head facing traffic along x; 1: along z */
+    float cx = px + (k ? 0.6f : 0), cz = pz + (k ? 0 : 0.6f), hx = k ? 0.26f : 0.2f, hz = k ? 0.2f : 0.26f;
+    int bl;
+    mb_box(b, cx - hx, 4.1f, cz - hz, cx + hx, 5.34f, cz + hz, 0x26282A);
+    for (bl = 0; bl < 3; bl++) {   /* unlit bulbs on both faces */
+      static const uint32_t dim[3] = {0x4A1A14, 0x4A3A14, 0x163A1E};
+      float y = 5.1f - bl * 0.38f;
+      if (k == 0) mb_box(b, cx - hx - 0.03f, y - 0.14f, cz - 0.14f, cx + hx + 0.03f, y + 0.14f, cz + 0.14f, dim[bl]);
+      else mb_box(b, cx - 0.14f, y - 0.14f, cz - hz - 0.03f, cx + 0.14f, y + 0.14f, cz + hz + 0.03f, dim[bl]);
+    }
+  }
+  if (nsignals < MAX_SIGNALS) {
+    sg = &signals[nsignals++];
+    sg->ni = ni; sg->nj = nj;
+    sg->head[0] = v3(px, 4.72f, pz + 0.6f); sg->head[1] = v3(px + 0.6f, 4.72f, pz);
+  }
+  add_box(px - 0.2f, pz - 0.2f, px + 0.2f, pz + 0.2f);
 }
 
 static void gable_house(Rng *r, float x0, float z0, float x1, float z1, float h, uint32_t wall, uint32_t roof) {
@@ -390,7 +433,7 @@ void world_build(void) {
   for (i = 0; i < NCH * NCH; i++) { for (t = 0; t < T_COUNT; t++) { mesh_free(&chunks[i].m[t]); mb_free(&chunks[i].b[t]); } }
   for (t = 0; t < T_COUNT; t++) { mesh_free(&outer.m[t]); mb_free(&outer.b[t]); }
   for (i = 0; i < GRID_N * GRID_N; i++) cell_n[i] = 0;
-  nbox = 0; nlamps = 0;
+  nbox = 0; nlamps = 0; nsignals = 0;
 
   for (j = 0; j <= NBZ; j++)
     for (i = 0; i < NBX; i++) road_x(i * BLOCK + ROAD_HALF, (i + 1) * BLOCK - ROAD_HALF, j * BLOCK);
@@ -401,6 +444,7 @@ void world_build(void) {
       float x = i * BLOCK, z = j * BLOCK;
       mb_flat(mb_at(x, z, T_ROAD), x - ROAD_HALF, z - ROAD_HALF, x + ROAD_HALF, z + ROAD_HALF, 0, 8.0f, 0xFFFFFF);
       if (j < NBZ && i < NBX) streetlight(x + ROAD_HALF + 1.0f, z + ROAD_HALF + 1.0f, -1, 0);
+      if (has_signal(i, j)) traffic_signal(i, j);
     }
   for (j = 0; j < NBZ; j++)
     for (i = 0; i < NBX; i++) block(&r, i, j);

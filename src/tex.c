@@ -32,10 +32,6 @@ static uint32_t grain(uint32_t base, float amt, float n) {
   float k = 1.0f + (n - 0.5f) * amt;
   return rgbf(((base >> 16) & 255) * k, ((base >> 8) & 255) * k, (base & 255) * k);
 }
-static void fill_rect(Img *im, int x0, int y0, int x1, int y1, uint32_t rgb) {
-  int x, y;
-  for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) put(im, x, y, rgb, 255);
-}
 
 /* ---- the 5x7 font (ASCII 32..95), one string per row, top row first ---- */
 static const char *FONT[64][7] = {

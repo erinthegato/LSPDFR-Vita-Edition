@@ -120,19 +120,8 @@ void car_respawn(Car *c) {
   c->model = rng_f(&arng) < 0.25f ? 2 : 1;
   c->color = rng_int(&arng, c->model == 2 ? N_VAN_COL : N_SEDAN_COL);
   c->stolen = rng_f(&arng) < 0.22f; c->plate_known = 0; c->rams = 0; c->timer = 0; c->close_time = 0;
+  c->honk_t = c->wait_t = 0; c->yielding = 0;
   make_plate(c);
-}
-
-static void ped_place(Ped *p) {
-  V3 pp = G.pl ? G.pl->p : STATION_SPAWN;
-  int tries;
-  for (tries = 0; tries < 100; tries++) {
-    p->block_i = rng_int(&arng, NBX); p->block_j = rng_int(&arng, NBZ - 1);
-    float dx = (p->block_i + 0.5f) * BLOCK - pp.x, dz = (p->block_j + 0.5f) * BLOCK - pp.z;
-    if (dx * dx + dz * dz < 160.0f * 160.0f) break;
-  }
-  p->s = rng_range(&arng, 0, 4 * 82.8f); p->look = rng_int(&arng, N_PED); p->phase = rng_f(&arng) * 6; p->dodge = 0;
-  p->wdir = (rng_f(&arng) < 0.5f) ? 1.0f : -1.0f;   /* walking direction around the block */
 }
 
 void actors_init(void) {
@@ -149,8 +138,7 @@ void actors_init(void) {
   }
   G.ncars = 18;
   for (i = 3; i < G.ncars; i++) car_respawn(&G.cars[i]);
-  G.npeds = MAX_PEDS;
-  for (i = 0; i < G.npeds; i++) ped_place(&G.peds[i]);
+  peds_init();
 }
 
 /* ---- the player's car: simple arcade handling ---- */
@@ -209,22 +197,58 @@ static void ai_update(Car *c, float dt) {
   want = c->state == CS_FLEE ? 21.0f : 11.0f;
   if (c->state == CS_PULLOVER || c->state == CS_GAVEUP) want = 0;
   if (c->state == CS_STOPPED) want = 0;
-  if (c->state == CS_DRIVE) {   /* keep a gap to whatever is in front */
+  c->yielding = 0;
+  if (c->state == CS_DRIVE) {
+    int blocked_by_player = 0;
+    /* keep a gap to whatever is in front */
     for (i = 0; i < G.ncars; i++) {
       Car *o = &G.cars[i];
-      float dx, dz, ah, side;
+      float dx, dz, ah, side, lim;
       if (o == c || o->state == CS_GONE) continue;
       dx = o->p.x - c->p.x; dz = o->p.z - c->p.z;
       ah = dx * f.x + dz * f.z; side = dx * rx + dz * rz;
-      if (ah > 0 && ah < 13 && fabsf(side) < 2.6f) ahead_lim = fminf(ahead_lim, (ah - 5.5f) * 1.6f);
+      if (ah > 0 && ah < 13 && fabsf(side) < 2.6f) {
+        lim = (ah - 5.5f) * 1.6f;
+        if (lim < ahead_lim) { ahead_lim = lim; blocked_by_player = (o == G.pl); }
+      }
+      /* a police car behind with the siren on: move over to the curb and slow down */
+      if (o == G.pl && G.siren && ah < -2 && ah > -40 && fabsf(side) < 4.0f && fabsf(G.pl->speed) > 3) c->yielding = 1;
+    }
+    /* people crossing in front */
+    for (i = 0; i < G.npeds; i++) {
+      Ped *p = &G.peds[i];
+      float dx = p->p.x - c->p.x, dz = p->p.z - c->p.z, ah = dx * f.x + dz * f.z, side = dx * rx + dz * rz;
+      if (p->state != PS_CROSS && p->state != PS_FLEE && p->state != PS_DOWN && p->state != PS_RETURN) continue;
+      if (ah > 0 && ah < 14 && fabsf(side) < 3.2f) ahead_lim = fminf(ahead_lim, (ah - 3.5f) * 1.5f);
+    }
+    /* traffic lights: stop at the line on red, and on yellow unless too close to stop */
+    {
+      float pos = along_x ? c->p.x : c->p.z, sgn = (float)(along_x ? DIR_X[c->dir] : DIR_Z[c->dir]);
+      float to_line = (c->along_next - pos) * sgn - (ROAD_HALF + 2.5f);
+      int ni = along_x ? (int)floorf(c->along_next / BLOCK + 0.5f) : (int)floorf(c->p.x / BLOCK + 0.5f);
+      int nj = along_x ? (int)floorf(c->p.z / BLOCK + 0.5f) : (int)floorf(c->along_next / BLOCK + 0.5f);
+      int st = signal_state(ni, nj, along_x ? 0 : 1, G.t);
+      if ((st == SIG_RED || (st == SIG_YELLOW && to_line > 6)) && to_line > -0.5f && to_line < 45)
+        ahead_lim = fminf(ahead_lim, fmaxf(0, to_line) * 1.1f);
     }
     want = fminf(want, fmaxf(0, ahead_lim));
+    if (c->yielding) want = fminf(want, 3.5f);
+    /* stuck behind the player for a while: honk */
+    if (blocked_by_player && c->speed < 0.5f) {
+      c->wait_t += dt;
+      if (c->wait_t > 3.0f && c->honk_t <= 0) {
+        float d = sqrtf((c->p.x - G.pl->p.x) * (c->p.x - G.pl->p.x) + (c->p.z - G.pl->p.z) * (c->p.z - G.pl->p.z));
+        audio_play(S_HORN, clampf(1.0f - d / 60.0f, 0.1f, 0.6f), 0.9f + 0.2f * rng_f(&arng));
+        c->honk_t = 3.5f + 3.0f * rng_f(&arng);
+      }
+    } else c->wait_t = 0;
+    if (c->honk_t > 0) c->honk_t -= dt;
   }
   if (c->speed < want) c->speed = fminf(want, c->speed + 6.0f * dt);
   else c->speed = fmaxf(want, c->speed - 14.0f * dt);
   /* move along the road, ease across to the lane (or the curb when pulling over) */
   {
-    float lane = c->lane + ((c->state == CS_PULLOVER || c->state == CS_STOPPED || c->state == CS_GAVEUP) ? 2.3f * (along_x ? rz : rx) : 0);
+    float lane = c->lane + ((c->state == CS_PULLOVER || c->state == CS_STOPPED || c->state == CS_GAVEUP || c->yielding) ? 2.3f * (along_x ? rz : rx) : 0);
     float k = clampf(dt * 2.2f, 0, 1);
     if (along_x) { c->p.x += f.x * c->speed * dt; c->p.z += (lane - c->p.z) * k * clampf(c->speed / 4 + 0.3f, 0, 1); }
     else { c->p.z += f.z * c->speed * dt; c->p.x += (lane - c->p.x) * k * clampf(c->speed / 4 + 0.3f, 0, 1); }
@@ -255,38 +279,8 @@ static void ai_update(Car *c, float dt) {
   }
 }
 
-static void ped_update(Ped *p, float dt) {
-  float L = BLOCK - 2 * (ROAD_HALF + 1.6f), per = 4 * L, s, x0, z0, px, pz, cx, cz;
-  float dx, dz;
-  p->s += p->wdir * 1.3f * dt;
-  p->s = fmodf(p->s + per, per);
-  p->phase += dt * 7;
-  s = p->s;
-  x0 = p->block_i * BLOCK + ROAD_HALF + 1.6f; z0 = p->block_j * BLOCK + ROAD_HALF + 1.6f;
-  if (s < L) { px = x0 + s; pz = z0; }
-  else if (s < 2 * L) { px = x0 + L; pz = z0 + (s - L); }
-  else if (s < 3 * L) { px = x0 + L - (s - 2 * L); pz = z0 + L; }
-  else { px = x0; pz = z0 + L - (s - 3 * L); }
-  cx = (p->block_i + 0.5f) * BLOCK; cz = (p->block_j + 0.5f) * BLOCK;
-  /* step away from a car coming at them */
-  dx = G.pl->p.x - px; dz = G.pl->p.z - pz;
-  if (dx * dx + dz * dz < 36 && fabsf(G.pl->speed) > 3) p->dodge = fminf(p->dodge + dt * 6, 2.6f);
-  else p->dodge = fmaxf(p->dodge - dt, 0);
-  {
-    float tx = cx - px, tz = cz - pz, tl = sqrtf(tx * tx + tz * tz);
-    if (tl > 0) { px += tx / tl * p->dodge; pz += tz / tl * p->dodge; }
-  }
-  {
-    float nyaw = atan2f(px - p->p.x, pz - p->p.z);
-    if (fabsf(px - p->p.x) + fabsf(pz - p->p.z) > 1e-4f) p->face = nyaw;
-  }
-  p->p.x = px; p->p.z = pz;
-  dx = G.pl->p.x - px; dz = G.pl->p.z - pz;
-  if (dx * dx + dz * dz > 230.0f * 230.0f) ped_place(p);
-}
-
 void actors_update(float dt) {
-  int i, j;
+  int i;
   for (i = 1; i < G.ncars; i++) {
     Car *c = &G.cars[i];
     float dx, dz;
@@ -310,12 +304,13 @@ void actors_update(float dt) {
       G.pl->p.x -= nx * push * (1 - share); G.pl->p.z -= nz * push * (1 - share);
       if (fabsf(G.pl->speed) > 5 && G.crash_cd <= 0) {
         audio_play(S_CRASH, clampf(fabsf(G.pl->speed) / 25.0f, 0.3f, 0.9f), 1.1f); G.crash_cd = 0.6f;
+        peds_scare(G.pl->p, 25);
         if (c == G.target && c->state == CS_FLEE) c->rams++;
       }
       G.pl->speed *= 0.7f;
     }
   }
-  for (j = 0; j < G.npeds; j++) ped_update(&G.peds[j], dt);
+  peds_update(dt);
 }
 
 /* ---- drawing ---- */
@@ -395,10 +390,11 @@ void actors_draw(M4 view) {
   for (i = 0; i < G.npeds; i++) {
     Ped *p = &G.peds[i];
     float dx = p->p.x - G.cam_eye.x, dz = p->p.z - G.cam_eye.z;
-    float bob = fabsf(sinf(p->phase)) * 0.06f;
+    float bob = (p->state == PS_WAIT || p->state == PS_IDLE || p->state == PS_WATCH) ? 0 : fabsf(sinf(p->phase)) * 0.06f;
     M4 mm;
     if (dx * dx + dz * dz > 150.0f * 150.0f) continue;
     mm = m4_mul(view, m4_mul(m4_trans(p->p.x, 0.18f + bob, p->p.z), m4_roty(p->face)));
+    if (p->state == PS_DOWN) mm = m4_mul(mm, m4_mul(m4_trans(0, 0.15f, 0), m4_rotx(-PI / 2)));   /* knocked over */
     glLoadMatrixf(mm.m);
     mesh_draw(&M_PEDM[p->look]);
   }

@@ -254,6 +254,75 @@ int main(int argc, char **argv) {
     G.clock_min = 9 * 60; env_set_weather(W_CLEAR, 1); frames(1);
   }
 
+  /* v0.3: traffic lights, smarter traffic and people */
+  {
+    const Signal *sg; int nsig = world_signals(&sg), both = 0, red_seen = 0, waits = 0, crosses = 0, k2;
+    Car *c = &G.cars[5];
+    float t;
+    CHECK(nsig > 50, "traffic lights at the junctions (%d)", nsig);
+    for (t = 0; t < SIG_CYCLE; t += 0.25f) {
+      int a = signal_state(4, 3, 0, t), b = signal_state(4, 3, 1, t);
+      if (a == SIG_GREEN && b == SIG_GREEN) both++;
+      if (a == SIG_RED) red_seen++;
+    }
+    CHECK(both == 0 && red_seen > 0, "the two roads never have green at the same time");
+
+    /* a car comes up to a red light at (400, 300) heading +x: it stops at the line, then goes on green */
+    G.pl->p = v3(250, 0, 150 + LANE_OFF); G.pl->speed = 0; G.siren = 0; G.lights = 0;
+    for (k2 = 3; k2 < G.ncars; k2++) if (&G.cars[k2] != c) { G.cars[k2].p = v3(900, 0, 50 + k2 * 6.0f); G.cars[k2].speed = 0; G.cars[k2].state = CS_PARKED; }
+    G.target = NULL; G.pursuit = 0;
+    c->state = CS_DRIVE; c->dir = 0; c->lane = 300 + LANE_OFF; c->along_next = 400; c->yaw = PI / 2;
+    c->p = v3(340, 0, 300 + LANE_OFF); c->speed = 11;
+    G.t = 12.5f + 26 * 20;   /* x traffic at (4,3) turns red now, for 13 s */
+    frames(30 * 9);
+    CHECK(c->speed < 0.3f && c->p.x < 391.0f && c->p.x > 370.0f, "a car stops at a red light (x %.1f, %.1f m/s)", c->p.x, c->speed);
+    G.prompt[0] = 0; G.msg_t = 0;
+    look(v3(372, 3.0f, 312), v3(400, 3.5f, 296)); shot("20_traffic_light");
+    frames(30 * 10);
+    CHECK(c->p.x > 405.0f || c->dir != 0, "it drives on when the light turns green");
+
+    /* a police car behind with the siren on: the car ahead moves over */
+    c->state = CS_DRIVE; c->dir = 0; c->lane = 500 + LANE_OFF; c->along_next = 300; c->yaw = PI / 2;
+    c->p = v3(230, 0, 500 + LANE_OFF); c->speed = 10;
+    G.pl->p = v3(212, 0, 500 + LANE_OFF); G.pl->yaw = PI / 2; G.pl->speed = 12; G.siren = 1; G.lights = 1;
+    in.buttons = BTN_R; frames(20); in.buttons = 0;
+    CHECK(c->yielding && c->p.z > 500 + LANE_OFF + 1.0f, "traffic pulls over for the siren (moved %.1f m)", c->p.z - (500 + LANE_OFF));
+    G.siren = 0; G.lights = 0;
+    for (k2 = 3; k2 < G.ncars; k2++) car_respawn(&G.cars[k2]);
+
+    /* people: they walk, wait at the lights and cross */
+    CHECK(G.npeds >= 30, "%d people out walking", G.npeds);
+    G.pl->p = v3(450, 0, 300 + LANE_OFF); G.pl->speed = 0;
+    for (k2 = 0; k2 < 30 * 120; k2++) { frames(1); if (!(k2 % 15)) { waits += peds_count_state(PS_WAIT); crosses += peds_count_state(PS_CROSS); } }
+    CHECK(waits > 0 && crosses > 0, "people wait at the lights and cross the road");
+    {
+      Ped *p = &G.peds[0];
+      p->state = PS_WALK; p->block_i = 4; p->block_j = 3; p->s = 20;
+      p->p = v3(400 + 8.6f + 20, 0, 300 + 8.6f);
+      G.pl->p = vadd(p->p, v3(-1.0f, 0, 0)); G.pl->speed = 10; G.pl->yaw = PI / 2;
+      frames(1);
+      CHECK(p->state == PS_DOWN, "the police car knocks people over");
+      G.pl->speed = 0; G.pl->p = v3(450, 0, 300 + LANE_OFF);
+      frames(30 * 5);
+      CHECK(p->state == PS_FLEE || p->state == PS_RETURN || p->state == PS_WALK, "...and they get back up and run off");
+      peds_scare(G.peds[1].p, 5);
+      CHECK(G.peds[1].state == PS_FLEE, "a crash nearby makes people run");
+      frames(30 * 20);
+      CHECK(G.peds[1].state != PS_FLEE, "...and they calm down again");
+    }
+    /* a view of people at a crossing */
+    for (k2 = 0; k2 < 6; k2++) {
+      Ped *p = &G.peds[k2];
+      p->state = PS_CROSS; p->timer = 2.0f + k2 * 1.6f;
+      p->from = v3(500 - 8.6f, 0, 400 + 8.6f + k2 * 0.8f); p->to = v3(500 + 8.6f, 0, 400 + 8.6f + k2 * 0.8f);
+      p->next_i = 5; p->next_j = 4; p->next_s = 0;
+      p->p = vadd(p->from, vscale(vsub(p->to, p->from), p->timer / 17.2f));
+    }
+    G.clock_min = 12 * 60; env_set_weather(W_CLEAR, 1); env_update(0, G.clock_min);
+    G.prompt[0] = 0; G.msg_t = 0;
+    look(v3(486, 2.0f, 396), v3(500, 1.0f, 410)); shot("21_people_crossing");
+  }
+
   /* a long drive with traffic, to look for crashes */
   {
     clock_t t1 = clock();

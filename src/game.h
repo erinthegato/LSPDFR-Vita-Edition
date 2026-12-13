@@ -58,6 +58,13 @@ void world_build(void);
 void world_draw(V3 cam);
 void world_draw_lit(V3 cam, float strength);   /* lit windows at night, added on top */
 int world_lamps(const V3 **lamps);             /* street lamp heads */
+/* traffic lights: one pole per junction away from the edge of town, a head for each road */
+typedef struct { int ni, nj; V3 head[2]; } Signal;   /* head[0] for traffic along x, head[1] along z */
+int world_signals(const Signal **out);
+enum { SIG_GREEN, SIG_YELLOW, SIG_RED, SIG_NONE = -1 };
+int signal_state(int ni, int nj, int axis, float t);   /* axis 0: travelling along x; t: game time */
+float signal_phase(int ni, int nj, float t);           /* 0..SIG_CYCLE, for walk signals */
+#define SIG_CYCLE 26.0f
 int world_push(float *x, float *z, float r);   /* pushes a circle out of walls; 1 if it hit */
 int world_box_count(void);
 int world_tri_count(void);
@@ -75,11 +82,24 @@ typedef struct {
   float along_next;      /* next junction along the road */
   int stolen, plate_known, rams;
   float timer, close_time;
+  float honk_t, wait_t;  /* traffic: honking at whatever blocks it, time spent stuck */
+  int yielding;          /* pulled to the side for a siren */
   char plate[8];
 } Car;
 #define MAX_CARS 20
-#define MAX_PEDS 24
-typedef struct { V3 p; float face, wdir, s, phase, dodge; int block_i, block_j, look; } Ped;
+#define MAX_PEDS 32
+enum { PS_WALK, PS_WAIT, PS_CROSS, PS_IDLE, PS_WATCH, PS_FLEE, PS_DOWN, PS_RETURN };
+typedef struct {
+  V3 p; float face, wdir, s, phase, dodge; int block_i, block_j, look;
+  int state; float timer;
+  V3 from, to;              /* crossing the road, or walking back to the sidewalk */
+  int next_i, next_j; float next_s;
+  V3 threat;
+} Ped;
+void peds_init(void);
+void peds_update(float dt);
+void peds_scare(V3 at, float radius);   /* a crash or a siren: people nearby run away */
+int peds_count_state(int state);
 
 void actors_init(void);
 void actors_build_models(void);

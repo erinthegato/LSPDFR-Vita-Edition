@@ -29,7 +29,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -std=gnu99 -Wall -ffast-math -fno-strict
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_library(lspv_objs OBJECT
   ${ROOT}/src/mesh.c ${ROOT}/src/grade.c ${ROOT}/src/tex.c ${ROOT}/src/world.c ${ROOT}/src/actors.c
-  ${ROOT}/src/audio.c ${ROOT}/src/hud.c ${ROOT}/src/env.c ${ROOT}/src/game.c ${ROOT}/src/main_vita.c)
+  ${ROOT}/src/audio.c ${ROOT}/src/hud.c ${ROOT}/src/env.c ${ROOT}/src/peds.c ${ROOT}/src/game.c ${ROOT}/src/main_vita.c)
 target_include_directories(lspv_objs PRIVATE ${ROOT}/src)
 target_compile_definitions(lspv_objs PRIVATE PLATFORM_VITA=1)
 set(LSPV_LIBS

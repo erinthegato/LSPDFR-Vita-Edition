@@ -344,6 +344,26 @@ static void lamp_glows(void) {
   }
 }
 
+/* traffic lights: the lit bulb of each head, on the face toward the camera */
+static void signal_glows(void) {
+  static const uint32_t COL[3] = {0x40FF7000u, 0xFFB82000u, 0xFF302000u};
+  const Signal *sg; int i, k, n = world_signals(&sg);
+  for (i = 0; i < n; i++) {
+    float dx = sg[i].head[0].x - G.cam_eye.x, dz = sg[i].head[0].z - G.cam_eye.z, d2 = dx * dx + dz * dz, fade;
+    if (d2 > 140.0f * 140.0f) continue;
+    fade = 1.0f - sqrtf(d2) / 140.0f;
+    for (k = 0; k < 2; k++) {
+      int st = signal_state(sg[i].ni, sg[i].nj, k, G.t);
+      V3 h = sg[i].head[k];
+      if (st < 0) continue;
+      h.y = 5.1f - st * 0.38f;
+      if (k == 0) h.x += G.cam_eye.x > h.x ? 0.26f : -0.26f;
+      else h.z += G.cam_eye.z > h.z ? 0.26f : -0.26f;
+      glow_add(h, 0.6f + 0.3f * E.night, COL[st] | (uint32_t)(fade * (170 + 85 * E.night)));
+    }
+  }
+}
+
 static void unit_rgb(const float c[3], float o[4]) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = 1; }
 
 void game_render(void) {
@@ -387,6 +407,7 @@ void game_render(void) {
   world_draw(G.cam_eye);
   actors_draw(G.view);
   lamp_glows();
+  signal_glows();
 
   /* time of day: the whole scene times the tint (the sky was divided by it, so it comes out right) */
   hud_tint(E.tint[0], E.tint[1], E.tint[2]);

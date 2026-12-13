@@ -8,6 +8,9 @@ This is the first playable prototype: a town to drive around, traffic, people on
 lights and siren, running plates, traffic stops, pursuits, arrests and callouts from dispatch.
 v0.2 adds a day/night cycle (a day lasts 24 minutes, with street lamps, lit windows and headlights
 after dark) and weather that changes by itself: clear, cloudy, fog, rain and storms with lightning.
+v0.3 adds traffic lights (cars stop at red, keep their distance, honk when stuck and move over for
+your siren) and about 30 people nearby who walk, wait at the lights to cross, stop to watch a traffic
+stop, run from crashes, and get knocked over if you hit them.
 
 ## Play it on your Vita
 

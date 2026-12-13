@@ -40,6 +40,11 @@ static inline M4 m4_mul(M4 a, M4 b) {
 }
 static inline M4 m4_trans(float x, float y, float z) { M4 r = m4_id(); r.m[12] = x; r.m[13] = y; r.m[14] = z; return r; }
 /* turns +z towards +x by yaw radians (so a model facing +z ends up facing (sin yaw, 0, cos yaw)) */
+static inline M4 m4_rotx(float a) {
+  M4 r = m4_id(); float c = cosf(a), s = sinf(a);
+  r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c;
+  return r;
+}
 static inline M4 m4_roty(float a) {
   M4 r = m4_id(); float c = cosf(a), s = sinf(a);
   r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c;
