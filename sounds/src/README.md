@@ -24,3 +24,5 @@ that isn't here is made in code by the game, so the game always has sound.
 | vo_backup.mp3 | "Copy, backup is on the way to your location." |
 | vo_pursuit.mp3 | "Pursuit in progress. All available units, assist." |
 | vo_transport.mp3 | "Copy, transport unit en route." |
+| rain.mp3 | steady rain on the car (loops) |
+| thunder.mp3 | a thunder clap and rumble |

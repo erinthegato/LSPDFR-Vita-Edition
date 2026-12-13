@@ -213,6 +213,47 @@ int main(int argc, char **argv) {
   /* the pause screen */
   G.paused = 1; look(v3(300, 2.0f, 300 + LANE_OFF), v3(600, 30, 300)); shot("12_pause"); G.paused = 0;
 
+  /* v0.2: the day/night cycle and the weather */
+  {
+    float c0 = G.clock_min, maxflash = 0; int seen[W_COUNT] = {0}, kinds = 0, w;
+    CHECK(E.night < 0.01f && env_weather() == W_CLEAR, "morning: daylight and clear skies");
+    frames(60);
+    CHECK(G.clock_min - c0 > 1.9f && G.clock_min - c0 < 2.1f, "the clock runs a game minute per second (24-minute day)");
+    G.paused = 1; press(BTN_RIGHT);
+    CHECK(env_weather() == W_CLOUDY, "Right on the pause screen changes the weather");
+    press(BTN_LEFT); press(BTN_R);
+    CHECK(env_weather() == W_CLEAR && G.clock_min - c0 > 61, "Left changes it back, R moves the clock an hour on");
+    G.paused = 0;
+
+    G.clock_min = 22 * 60; env_update(0, G.clock_min);
+    CHECK(E.night > 0.95f && E.tint[2] > E.tint[0] && E.tint[0] < 0.5f, "22:00 is night (dark blue tint)");
+    G.pl->p = v3(300, 0, 300 + LANE_OFF); G.pl->yaw = PI / 2; G.lights = 1; G.msg_t = G.sub_t = 0; frames(1);
+    look(v3(300, 2.0f, 300 + LANE_OFF), v3(600, 30, 300)); shot("13_night_downtown");
+    look(v3(285, 3.4f, 296), v3(305, 1.0f, 304)); shot("14_night_cruiser");
+    look(v3(150, 40, 150), v3(500, 20, 400)); shot("15_night_skyline");
+    G.lights = 0;
+    G.clock_min = 19 * 60 + 10; env_update(0, G.clock_min);
+    CHECK(E.tint[0] > E.tint[2], "19:10 is dusk (orange tint)");
+    look(v3(150, 40, 150), v3(500, 20, 400)); shot("16_dusk_skyline");
+
+    G.clock_min = 14 * 60; env_set_weather(W_RAIN, 1); frames(2);
+    CHECK(E.rain > 0.7f && E.wet > 0.9f, "rain: rain falls and the roads are wet");
+    look(v3(300, 2.0f, 300 + LANE_OFF), v3(600, 30, 300)); shot("17_rain");
+    env_set_weather(W_FOG, 1); env_update(0, G.clock_min);
+    CHECK(E.fog_end < 120, "fog: you can't see far (%.0f m)", E.fog_end);
+    look(v3(300, 2.0f, 300 + LANE_OFF), v3(600, 30, 300)); shot("18_fog");
+    G.clock_min = 23 * 60; env_set_weather(W_STORM, 1);
+    for (i = 0; i < 30 * 40; i++) { frames(1); if (E.flash > maxflash) maxflash = E.flash; }
+    CHECK(maxflash > 0.5f, "storms bring lightning");
+    look(v3(300, 2.0f, 300 + LANE_OFF), v3(600, 30, 300)); shot("19_storm_night");
+
+    /* leave it alone for six game hours: the weather should change by itself */
+    for (i = 0; i < 30 * 360; i++) { frames(1); w = env_weather(); if (!seen[w]) { seen[w] = 1; kinds++; } }
+    CHECK(kinds >= 2, "the weather changes by itself (%d kinds in 6 hours)", kinds);
+    CHECK(world_lit_tri_count() > 0 && world_lit_tri_count() < 40000, "lit windows fit the budget (%d triangles)", world_lit_tri_count());
+    G.clock_min = 9 * 60; env_set_weather(W_CLEAR, 1); frames(1);
+  }
+
   /* a long drive with traffic, to look for crashes */
   {
     clock_t t1 = clock();

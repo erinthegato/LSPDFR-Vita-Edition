@@ -23,8 +23,12 @@ const char *district_name(float x, float z);
 
 /* ---- textures ---- */
 enum { T_WHITE, T_ROAD, T_ROADLINE, T_SIDEWALK, T_GRASS, T_BRICK, T_OFFICE, T_GLASS, T_SIDING,
-       T_ROOF, T_METAL, T_WATER, T_WOOD, T_SIGN, T_GLOW, T_FONT, T_COUNT };
+       T_ROOF, T_METAL, T_WATER, T_WOOD, T_SIGN, T_GLOW, T_FONT,
+       T_BRICK_LIT, T_OFFICE_LIT, T_GLASS_LIT, T_SIDING_LIT,   /* lit windows only, added on top at night */
+       T_COUNT };
+#define T_FIRST_LIT T_BRICK_LIT
 void tex_build(int graded);
+void tex_set_wet(int wet);   /* rain: darker, shiny roads (remakes only the road textures) */
 void tex_bind(int t);
 
 /* ---- colour grade (GTA 3 style: softer colour, warm haze) ---- */
@@ -52,9 +56,12 @@ void draw_verts(const Vtx *v, int n);
 /* ---- the town ---- */
 void world_build(void);
 void world_draw(V3 cam);
+void world_draw_lit(V3 cam, float strength);   /* lit windows at night, added on top */
+int world_lamps(const V3 **lamps);             /* street lamp heads */
 int world_push(float *x, float *z, float r);   /* pushes a circle out of walls; 1 if it hit */
 int world_box_count(void);
 int world_tri_count(void);
+int world_lit_tri_count(void);
 extern V3 STATION_SPAWN;
 extern float STATION_YAW;
 
@@ -79,6 +86,8 @@ void actors_build_models(void);
 void actors_update(float dt);
 void actors_draw(M4 view);
 void actors_draw_glows(void);
+void glow_add(V3 p, float size, uint32_t rgba);         /* a light that faces the camera */
+void glow_add_ground(V3 p, float size, uint32_t rgba);  /* a pool of light on the ground */
 void car_player_update(Car *c, const Input *in, float dt);
 Car *car_ahead(const Car *from, float range, float cone_cos);
 void car_respawn(Car *c);
@@ -87,6 +96,7 @@ V3 car_fwd(const Car *c);
 /* ---- sound ---- */
 enum { S_SIREN_WAIL, S_SIREN_YELP, S_ENGINE, S_AMBIENCE, S_HORN, S_DOOR, S_CHIRP, S_CUFFS, S_SCREECH, S_CRASH,
        S_VO_SHIFT, S_VO_SHOTS, S_VO_RUNNING, S_VO_CLEAN, S_VO_STOLEN, S_VO_BACKUP, S_VO_PURSUIT, S_VO_TRANSPORT,
+       S_RAIN, S_THUNDER,
        S_COUNT };
 extern const char *SOUND_NAMES[S_COUNT];
 void audio_init(const char *asset_dir);
@@ -96,6 +106,7 @@ void audio_engine(float rpm, float vol);  /* rpm 0..1 */
 void audio_siren(int mode);              /* 0 off, 1 wail, 2 yelp */
 void audio_radio(int s);                 /* chirp, voice line, chirp */
 int audio_radio_busy(void);
+void audio_rain(float vol);              /* the rain loop, 0 = off */
 void audio_mix(int16_t *out, int frames, int rate);
 
 /* ---- HUD ---- */
@@ -110,6 +121,27 @@ void hud_flush(void);
 void hud_sky(uint32_t top, uint32_t horizon);
 void hud_grade_overlay(void);
 void hud_radar(void);
+void hud_tint(float r, float g, float b);   /* multiplies the whole screen (night, clouds) */
+void hud_rain(float amount, float t);
+void hud_flash(float amount);
+
+/* ---- time of day and weather ---- */
+enum { W_CLEAR, W_CLOUDY, W_FOG, W_RAIN, W_STORM, W_COUNT };
+extern const char *WEATHER_NAMES[W_COUNT];
+typedef struct {
+  float top[3], horizon[3];   /* the sky as it should end up on screen */
+  float tint[3];              /* multiplied over the 3D scene (dark blue at night, orange at dusk) */
+  float fog[3];               /* fog colour, before the tint */
+  float fog_start, fog_end;
+  float night;                /* 0 day .. 1 night: street lamps, lit windows and headlights */
+  float cloud, rain, fogw, storm, wet, flash;
+  float thunder_in;           /* seconds until the thunder of the last flash */
+} Env;
+extern Env E;
+void env_init(void);
+void env_update(float dt, float clock_min);
+void env_set_weather(int w, int instant);
+int env_weather(void);
 
 /* ---- the game ---- */
 typedef struct {

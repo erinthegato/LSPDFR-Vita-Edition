@@ -20,7 +20,9 @@ static Box *boxes; static int nbox, capbox;
 #define GRID_CELL 50.0f
 #define GRID_N 26
 static int *cell_list[GRID_N * GRID_N]; static int cell_n[GRID_N * GRID_N], cell_cap[GRID_N * GRID_N];
-static int tris;
+static int tris, lit_tris;
+#define MAX_LAMPS 256
+static V3 lamps[MAX_LAMPS]; static int nlamps;
 
 V3 STATION_SPAWN = {540.0f, 0.0f, 700.0f + LANE_OFF};
 float STATION_YAW = PI / 2;
@@ -111,6 +113,48 @@ int world_push(float *x, float *z, float r) {
 /* ---- pieces of town ---- */
 enum { B_BRICK, B_OFFICE, B_GLASS, B_SIDING, B_WARE };
 
+static uint32_t lit_hash(uint32_t h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return h; }
+
+/* Lit windows for night: on each storey of each wall, a few runs of windows get a strip just in front of
+   the wall with the lit-window texture. Drawn added on top, so only the window glass glows. */
+static void lit_wall(MeshB *b, V3 a, V3 e, V3 n, float y0, float th, int cols, int rows, uint32_t seed) {
+  int r, k;
+  V3 off = vscale(n, 0.04f), dir = vscale(vsub(e, a), 1.0f / cols);
+  for (r = 0; r < rows; r++) {
+    k = 0;
+    while (k < cols) {
+      uint32_t h = lit_hash(seed + r * 977u + k * 131u);
+      int run = 1 + (int)(h % 4u);
+      if (k + run > cols) run = cols - k;
+      if ((h >> 8) % 100u < 32u) {   /* about a third of the windows are lit */
+        V3 p0 = vadd(vadd(a, vscale(dir, (float)k)), off), p1 = vadd(p0, vscale(dir, (float)run));
+        float ya = y0 + r * th, yb = ya + th;
+        mb_vert(b, p0.x, ya, p0.z, 0, 0, 0xFFFFFFFF); mb_vert(b, p1.x, ya, p1.z, (float)run, 0, 0xFFFFFFFF); mb_vert(b, p1.x, yb, p1.z, (float)run, 1, 0xFFFFFFFF);
+        mb_vert(b, p0.x, ya, p0.z, 0, 0, 0xFFFFFFFF); mb_vert(b, p1.x, yb, p1.z, (float)run, 1, 0xFFFFFFFF); mb_vert(b, p0.x, yb, p0.z, 0, 1, 0xFFFFFFFF);
+      }
+      k += run;
+    }
+  }
+}
+
+static void lit_building(float x0, float z0, float x1, float z1, float y0, float h, int type) {
+  static const int lit[] = {T_BRICK_LIT, T_OFFICE_LIT, T_GLASS_LIT, T_SIDING_LIT};
+  float tw = 4.0f, th = type == B_GLASS ? 4.0f : (type == B_SIDING ? 3.0f : 3.5f);
+  int rows = (int)floorf(h / th + 0.5f), cx = (int)floorf((x1 - x0) / tw + 0.5f), cz = (int)floorf((z1 - z0) / tw + 0.5f);
+  uint32_t seed = lit_hash((uint32_t)(int)(x0 * 7 + 3) * 2654435761u ^ (uint32_t)(int)(z0 * 13 + 5));
+  MeshB *b;
+  if (type > B_SIDING) return;
+  if (rows < 1) rows = 1;
+  if (cx < 1) cx = 1;
+  if (cz < 1) cz = 1;
+  th = h / rows;   /* the same storey height the wall texture uses */
+  b = mb_at((x0 + x1) * 0.5f, (z0 + z1) * 0.5f, lit[type]);
+  lit_wall(b, v3(x0, 0, z1), v3(x1, 0, z1), v3(0, 0, 1), y0, th, cx, rows, seed);
+  lit_wall(b, v3(x1, 0, z0), v3(x0, 0, z0), v3(0, 0, -1), y0, th, cx, rows, seed + 1);
+  lit_wall(b, v3(x1, 0, z1), v3(x1, 0, z0), v3(1, 0, 0), y0, th, cz, rows, seed + 2);
+  lit_wall(b, v3(x0, 0, z0), v3(x0, 0, z1), v3(-1, 0, 0), y0, th, cz, rows, seed + 3);
+}
+
 static void building(float x0, float z0, float x1, float z1, float y0, float h, int type, uint32_t tint, int collide) {
   float cx = (x0 + x1) * 0.5f, cz = (z0 + z1) * 0.5f;
   static const int tex[] = {T_BRICK, T_OFFICE, T_GLASS, T_SIDING, T_METAL};
@@ -118,6 +162,7 @@ static void building(float x0, float z0, float x1, float z1, float y0, float h, 
   float rowh = th[type] > 0 ? th[type] : h;
   mb_walls(mb_at(cx, cz, tex[type]), x0, z0, x1, z1, y0, y0 + h, tw[type], rowh, tint);
   mb_flat(mb_at(cx, cz, T_ROOF), x0, z0, x1, z1, y0 + h, 6.0f, 0xB0ACA4);
+  lit_building(x0, z0, x1, z1, y0, h, type);
   if (collide) add_box(x0, z0, x1, z1);
 }
 
@@ -145,6 +190,7 @@ static void streetlight(float x, float z, float dx, float dz) {
   mb_box(b, x - 0.15f, CURB, z - 0.15f, x + 0.15f, 7.2f, z + 0.15f, 0x6A6C70);
   mb_box(b, fminf(x, x + dx * 2.5f) - 0.1f, 7.0f, fminf(z, z + dz * 2.5f) - 0.1f, fmaxf(x, x + dx * 2.5f) + 0.1f, 7.2f, fmaxf(z, z + dz * 2.5f) + 0.1f, 0x6A6C70);
   mb_box(b, x + dx * 2.5f - 0.35f, 6.8f, z + dz * 2.5f - 0.35f, x + dx * 2.5f + 0.35f, 7.05f, z + dz * 2.5f + 0.35f, 0xE8E2C8);
+  if (nlamps < MAX_LAMPS) lamps[nlamps++] = v3(x + dx * 2.5f, 6.75f, z + dz * 2.5f);
   add_box(x - 0.25f, z - 0.25f, x + 0.25f, z + 0.25f);
 }
 
@@ -344,7 +390,7 @@ void world_build(void) {
   for (i = 0; i < NCH * NCH; i++) { for (t = 0; t < T_COUNT; t++) { mesh_free(&chunks[i].m[t]); mb_free(&chunks[i].b[t]); } }
   for (t = 0; t < T_COUNT; t++) { mesh_free(&outer.m[t]); mb_free(&outer.b[t]); }
   for (i = 0; i < GRID_N * GRID_N; i++) cell_n[i] = 0;
-  nbox = 0;
+  nbox = 0; nlamps = 0;
 
   for (j = 0; j <= NBZ; j++)
     for (i = 0; i < NBX; i++) road_x(i * BLOCK + ROAD_HALF, (i + 1) * BLOCK - ROAD_HALF, j * BLOCK);
@@ -361,23 +407,50 @@ void world_build(void) {
   waterfront(&r);
   outskirts(&r);
 
-  tris = 0;
+  tris = lit_tris = 0;
   for (i = 0; i < NCH * NCH; i++) {
     chunks[i].cx = (i % NCH + 0.5f) * CH; chunks[i].cz = (i / NCH + 0.5f) * CH;
-    for (t = 0; t < T_COUNT; t++) { mesh_upload(&chunks[i].m[t], &chunks[i].b[t]); tris += chunks[i].b[t].n / 3; mb_free(&chunks[i].b[t]); }
+    for (t = 0; t < T_COUNT; t++) {
+      mesh_upload(&chunks[i].m[t], &chunks[i].b[t]);
+      if (t < T_FIRST_LIT) tris += chunks[i].b[t].n / 3; else lit_tris += chunks[i].b[t].n / 3;
+      mb_free(&chunks[i].b[t]);
+    }
   }
-  for (t = 0; t < T_COUNT; t++) { mesh_upload(&outer.m[t], &outer.b[t]); tris += outer.b[t].n / 3; mb_free(&outer.b[t]); }
+  for (t = 0; t < T_COUNT; t++) {
+    mesh_upload(&outer.m[t], &outer.b[t]);
+    if (t < T_FIRST_LIT) tris += outer.b[t].n / 3; else lit_tris += outer.b[t].n / 3;
+    mb_free(&outer.b[t]);
+  }
 }
+
+int world_lit_tri_count(void) { return lit_tris; }
+int world_lamps(const V3 **out) { *out = lamps; return nlamps; }
 
 int world_box_count(void) { return nbox; }
 int world_tri_count(void) { return tris; }
 
 void world_draw(V3 cam) {
   int i, t;
-  for (t = 0; t < T_COUNT; t++) if (outer.m[t].n) { tex_bind(t); mesh_draw(&outer.m[t]); }
+  for (t = 0; t < T_FIRST_LIT; t++) if (outer.m[t].n) { tex_bind(t); mesh_draw(&outer.m[t]); }
   for (i = 0; i < NCH * NCH; i++) {
     float dx = chunks[i].cx - cam.x, dz = chunks[i].cz - cam.z;
     if (dx * dx + dz * dz > 420.0f * 420.0f) continue;   /* beyond the fog */
-    for (t = 0; t < T_COUNT; t++) if (chunks[i].m[t].n) { tex_bind(t); mesh_draw(&chunks[i].m[t]); }
+    for (t = 0; t < T_FIRST_LIT; t++) if (chunks[i].m[t].n) { tex_bind(t); mesh_draw(&chunks[i].m[t]); }
   }
+}
+
+/* the lit windows, added on top of the walls; the caller sets additive blending and black fog */
+void world_draw_lit(V3 cam, float strength) {
+  int i, t;
+  if (strength <= 0.01f) return;
+  glDisableClientState(GL_COLOR_ARRAY);
+  glColor4f(strength, strength, strength, 1);
+  for (t = T_FIRST_LIT; t < T_COUNT; t++) if (outer.m[t].n) { tex_bind(t); mesh_draw(&outer.m[t]); }
+  for (i = 0; i < NCH * NCH; i++) {
+    float dx = chunks[i].cx - cam.x, dz = chunks[i].cz - cam.z;
+    if (dx * dx + dz * dz > 420.0f * 420.0f) continue;
+    for (t = T_FIRST_LIT; t < T_COUNT; t++) if (chunks[i].m[t].n) { tex_bind(t); mesh_draw(&chunks[i].m[t]); }
+  }
+  glColor4f(1, 1, 1, 1);
+  glEnableClientState(GL_COLOR_ARRAY);
 }

@@ -156,14 +156,14 @@ void actors_init(void) {
 /* ---- the player's car: simple arcade handling ---- */
 void car_player_update(Car *c, const Input *in, float dt) {
   int gas = (in->buttons & BTN_R) != 0, brake = (in->buttons & BTN_L) != 0;
-  float sp = c->speed, steer_in = in->lx;
+  float sp = c->speed, steer_in = in->lx, grip = 1.0f - 0.25f * E.wet;   /* wet roads: less grip */
   V3 f;
-  if (gas) sp += 13.0f * (1.0f - clampf(sp / 50.0f, 0, 1)) * dt + (sp < 0 ? 18.0f * dt : 0);
-  if (brake) sp -= (sp > 0.5f ? 24.0f : 7.0f) * dt;
+  if (gas) sp += 13.0f * (0.85f + 0.15f * grip) * (1.0f - clampf(sp / 50.0f, 0, 1)) * dt + (sp < 0 ? 18.0f * dt : 0);
+  if (brake) sp -= (sp > 0.5f ? 24.0f * grip : 7.0f) * dt;
   if (!gas && !brake) sp -= signf(sp) * fminf(fabsf(sp), (1.2f + fabsf(sp) * 0.12f) * dt);
   sp = clampf(sp, -11.0f, 50.0f);
   c->steer = lerpf(c->steer, steer_in, clampf(dt * 6.0f, 0, 1));
-  c->yaw -= c->steer * 2.0f * clampf(sp / 7.0f, -1, 1) * (1.0f - 0.45f * clampf(fabsf(sp) / 45.0f, 0, 1)) * dt;
+  c->yaw -= c->steer * 2.0f * (0.8f + 0.2f * grip) * clampf(sp / 7.0f, -1, 1) * (1.0f - 0.45f * clampf(fabsf(sp) / 45.0f, 0, 1)) * dt;
   c->speed = sp;
   f = car_fwd(c);
   c->p.x += f.x * sp * dt; c->p.z += f.z * sp * dt;
@@ -319,7 +319,8 @@ void actors_update(float dt) {
 }
 
 /* ---- drawing ---- */
-static Vtx glow[64 * 6]; static int nglow;
+static Vtx glow[640 * 6]; static int nglow;
+static V3 cam_r, cam_u;
 static void add_glow(V3 p, float size, uint32_t rgba, V3 r, V3 u) {
   V3 a = vadd(p, vadd(vscale(r, -size), vscale(u, -size))), b = vadd(p, vadd(vscale(r, size), vscale(u, -size)));
   V3 c = vadd(p, vadd(vscale(r, size), vscale(u, size))), d = vadd(p, vadd(vscale(r, -size), vscale(u, size)));
@@ -353,10 +354,30 @@ static void lightbar(M4 view, const Car *c, int on, V3 r, V3 u) {
   if (blue_on) add_glow(vadd(vadd(base, vscale(side, -0.33f)), vscale(f, -0.14f)), 1.6f, 0x2A60FFC8, r, u);
 }
 
+void glow_add(V3 p, float size, uint32_t rgba) { add_glow(p, size, rgba, cam_r, cam_u); }
+void glow_add_ground(V3 p, float size, uint32_t rgba) { add_glow(p, size, rgba, v3(1, 0, 0), v3(0, 0, 1)); }
+
+/* headlights and tail lights after dark, and a pool of light on the road ahead of the player */
+static void car_lights(const Car *c, float night) {
+  V3 f = car_fwd(c), side = v3(f.z, 0, -f.x);
+  float zf = c->model == 2 ? 2.66f : 2.46f, yf = c->model == 2 ? 0.83f : 0.71f, k;
+  int a = (int)(night * 200), s;
+  if (a < 8) return;
+  for (s = -1; s <= 1; s += 2) {
+    V3 hp = vadd(vadd(c->p, vscale(f, zf)), vadd(vscale(side, s * 0.6f), v3(0, yf, 0)));
+    V3 tp = vadd(vadd(c->p, vscale(f, -2.47f)), vadd(vscale(side, s * 0.62f), v3(0, 0.74f, 0)));
+    add_glow(hp, 0.9f, 0xFFF4D800u | (uint32_t)a, cam_r, cam_u);
+    add_glow(tp, 0.55f, 0xFF2A1800u | (uint32_t)(a * 3 / 4), cam_r, cam_u);
+  }
+  for (k = 0; k < 3; k++)   /* the beam on the road: three overlapping pools, fading out */
+    add_glow(vadd(c->p, v3(f.x * (6 + k * 5), 0.06f, f.z * (6 + k * 5))), 3.2f + k * 1.2f,
+             0xFFF0C800u | (uint32_t)(a * (c == G.pl ? 0.38f : 0.2f) * (1 - k * 0.25f)), v3(1, 0, 0), v3(0, 0, 1));
+}
+
 void actors_draw(M4 view) {
   int i;
   V3 r = v3(view.m[0], view.m[4], view.m[8]), u = v3(view.m[1], view.m[5], view.m[9]);
-  nglow = 0;
+  nglow = 0; cam_r = r; cam_u = u;
   tex_bind(T_WHITE);
   for (i = 0; i < G.ncars; i++) {
     Car *c = &G.cars[i];
@@ -369,6 +390,7 @@ void actors_draw(M4 view) {
     glLoadMatrixf(mm.m);
     mesh_draw(m);
     if (c->model == 0) lightbar(view, c, c == G.pl ? G.lights : 0, r, u);
+    if (c->state != CS_PARKED && dx * dx + dz * dz < 150.0f * 150.0f) car_lights(c, E.night);
   }
   for (i = 0; i < G.npeds; i++) {
     Ped *p = &G.peds[i];

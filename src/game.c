@@ -39,6 +39,7 @@ void game_init(const char *asset_dir) {
   actors_build_models();
   actors_init();
   audio_init(asset_dir);
+  env_init();
   G.clock_min = 8 * 60;
   G.callout_timer = 40;
   shift_line_done = 0;
@@ -181,14 +182,24 @@ void game_frame(const Input *in, float dt) {
     if (press & BTN_START) G.paused = 0;
     if (press & BTN_CROSS) rebuild_look(!grade_on);
     if (press & BTN_TRIANGLE) G.quit = 1;
+    /* change the time and the weather (handy for trying them out) */
+    if (press & BTN_R) G.clock_min = fmodf(G.clock_min + 60, 24 * 60);
+    if (press & BTN_L) G.clock_min = fmodf(G.clock_min + 23 * 60, 24 * 60);
+    if (press & BTN_RIGHT) env_set_weather(env_weather() + 1, 1);
+    if (press & BTN_LEFT) env_set_weather(env_weather() - 1, 1);
+    env_update(0, G.clock_min);
+    tex_set_wet(E.wet > 0.5f);
     audio_engine(0.05f, 0.12f);
     return;
   }
   if (press & BTN_START) { G.paused = 1; return; }
 
   G.t += dt;
-  G.clock_min += dt * 0.5f;
+  G.clock_min += dt;   /* one game minute per second: a day takes 24 minutes */
   if (G.clock_min >= 24 * 60) G.clock_min -= 24 * 60;
+  env_update(dt, G.clock_min);
+  tex_set_wet(E.wet > 0.5f);
+  audio_rain(E.rain * 0.55f);
   if (G.msg_t > 0) G.msg_t -= dt;
   if (G.sub_t > 0) G.sub_t -= dt;
   if (G.screech_cd > 0) G.screech_cd -= dt;
@@ -235,11 +246,6 @@ void game_frame(const Input *in, float dt) {
 }
 
 /* ---- drawing ---- */
-#define FOG_START 45.0f
-#define FOG_END 230.0f
-static const uint32_t SKY_TOP = 0x8EA0AE, HAZE = 0xC4B898;
-
-static uint32_t rgba(uint32_t rgb, int a) { return (rgb << 8) | (uint32_t)a; }
 
 static void draw_marker(void) {
   int i, n = 12;
@@ -279,6 +285,7 @@ static void draw_hud(void) {
   /* top left: where and when; top right: the shift tally */
   snprintf(b, sizeof b, "%02d:%02d", mins / 60, mins % 60);
   hud_text(24, 20, 3, b, 0xF2EEDCFF);
+  hud_text(24 + hud_text_w(b, 3) + 12, 28, 2, WEATHER_NAMES[env_weather()], 0xC8D2DCFF);
   hud_text(24, 48, 2, district_name(G.pl->p.x, G.pl->p.z), 0xE8D890FF);
   snprintf(b, sizeof b, "ARRESTS %d", G.arrests);   hud_text(SCREEN_W - 24 - hud_text_w(b, 2), 20, 2, b, 0xF2EEDCFF);
   snprintf(b, sizeof b, "STOPS %d", G.stops_done);  hud_text(SCREEN_W - 24 - hud_text_w(b, 2), 40, 2, b, 0xF2EEDCFF);
@@ -314,6 +321,8 @@ static void draw_hud(void) {
     hud_text_c(SCREEN_W / 2, 70, 5, "PAUSED", 0xF2EEDCFF);
     hud_text_c(SCREEN_W / 2, 120, 2, "LSPDFR: VITA EDITION  -  PROTOTYPE", 0xE8D890FF);
     for (i = 0; lines[i]; i++) hud_text_c(SCREEN_W / 2, 175 + i * 28, 2, lines[i], 0xF2EEDCFF);
+    snprintf(b, sizeof b, "L / R: TIME OF DAY     LEFT / RIGHT: WEATHER (%s)", WEATHER_NAMES[env_weather()]);
+    hud_text_c(SCREEN_W / 2, 372, 2, b, 0xF4D44AFF);
     snprintf(b, sizeof b, "X: COLOUR GRADE %s     START: RESUME     TRIANGLE: QUIT", grade_on ? "ON" : "OFF");
     hud_text_c(SCREEN_W / 2, 400, 2, b, 0xF4D44AFF);
     snprintf(b, sizeof b, "SOUNDS FROM ELEVENLABS: %d OF %d", audio_files_loaded(), S_COUNT);
@@ -322,10 +331,30 @@ static void draw_hud(void) {
   hud_flush();
 }
 
+/* street lamps after dark: a glow round each lamp and a pool of light under it */
+static void lamp_glows(void) {
+  const V3 *lp; int i, n = world_lamps(&lp);
+  if (E.night < 0.05f) return;
+  for (i = 0; i < n; i++) {
+    float dx = lp[i].x - G.cam_eye.x, dz = lp[i].z - G.cam_eye.z, d2 = dx * dx + dz * dz, fade;
+    if (d2 > 170.0f * 170.0f) continue;
+    fade = E.night * (1.0f - sqrtf(d2) / 170.0f);
+    glow_add(lp[i], 1.7f, 0xFFDC9000u | (uint32_t)(fade * 230));
+    glow_add_ground(v3(lp[i].x, 0.08f, lp[i].z), 8.0f + 2.0f * E.wet, 0xFFD08800u | (uint32_t)(fade * (110 + 60 * E.wet)));
+  }
+}
+
+static void unit_rgb(const float c[3], float o[4]) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = 1; }
+
 void game_render(void) {
-  float fogc[4];
-  uint32_t haze = grade_on ? grade_rgb(HAZE) : 0xB8C4CC, top = grade_on ? grade_rgb(SKY_TOP) : 0x7A9AC0;
-  fogc[0] = ((haze >> 16) & 255) / 255.0f; fogc[1] = ((haze >> 8) & 255) / 255.0f; fogc[2] = (haze & 255) / 255.0f; fogc[3] = 1;
+  float fogc[4], blackc[4] = {0, 0, 0, 1}, horc[4];
+  float st[3], sh[3];
+  int i;
+  for (i = 0; i < 3; i++) {   /* the sky is drawn before the tint, so divide it out again */
+    float k = fmaxf(E.tint[i], 0.05f);
+    st[i] = clampf(E.top[i] / k, 0, 1); sh[i] = clampf(E.horizon[i] / k, 0, 1);
+  }
+  unit_rgb(E.fog, fogc); unit_rgb(E.horizon, horc);
 
   glViewport(0, 0, SCREEN_W, SCREEN_H);
   glClearColor(fogc[0], fogc[1], fogc[2], 1);
@@ -337,7 +366,11 @@ void game_render(void) {
   glEnableClientState(GL_COLOR_ARRAY);
   glDisable(GL_CULL_FACE);
 
-  hud_sky(rgba(top, 255), rgba(haze, 255));
+  {
+    uint32_t top = ((uint32_t)(st[0] * 255) << 24) | ((uint32_t)(st[1] * 255) << 16) | ((uint32_t)(st[2] * 255) << 8) | 255u;
+    uint32_t hor = ((uint32_t)(sh[0] * 255) << 24) | ((uint32_t)(sh[1] * 255) << 16) | ((uint32_t)(sh[2] * 255) << 8) | 255u;
+    hud_sky(top, hor);
+  }
 
   G.proj = m4_persp(60.0f * PI / 180.0f, (float)SCREEN_W / SCREEN_H, 0.5f, 420.0f);
   G.view = m4_lookat(G.cam_eye, G.cam_at, v3(0, 1, 0));
@@ -347,15 +380,26 @@ void game_render(void) {
   glDisable(GL_BLEND);
   glEnable(GL_FOG);
   glFogi(GL_FOG_MODE, GL_LINEAR);
-  glFogf(GL_FOG_START, grade_on ? FOG_START : 90.0f);
-  glFogf(GL_FOG_END, grade_on ? FOG_END : 400.0f);
+  glFogf(GL_FOG_START, E.fog_start);
+  glFogf(GL_FOG_END, E.fog_end);
   glFogfv(GL_FOG_COLOR, fogc);
 
   world_draw(G.cam_eye);
   actors_draw(G.view);
+  lamp_glows();
 
-  /* see-through and glowing things last, without writing depth */
+  /* time of day: the whole scene times the tint (the sky was divided by it, so it comes out right) */
+  hud_tint(E.tint[0], E.tint[1], E.tint[2]);
+  glMatrixMode(GL_PROJECTION); glLoadMatrixf(G.proj.m);
+  glMatrixMode(GL_MODELVIEW); glLoadMatrixf(G.view.m);
+  glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+
+  /* lights are added after the tint, so they stay bright at night */
   glEnable(GL_BLEND); glDepthMask(GL_FALSE);
+  glBlendFunc(GL_ONE, GL_ONE);
+  glFogfv(GL_FOG_COLOR, blackc);   /* far windows fade out instead of turning the fog colour */
+  world_draw_lit(G.cam_eye, E.night * 0.95f);
+  glFogfv(GL_FOG_COLOR, horc);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   draw_marker();
   glDisable(GL_FOG);
@@ -363,6 +407,8 @@ void game_render(void) {
   actors_draw_glows();
   glDepthMask(GL_TRUE);
 
+  hud_rain(E.rain, G.t);
+  hud_flash(E.flash);
   hud_grade_overlay();
   draw_hud();
 }

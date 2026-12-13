@@ -6,6 +6,8 @@ game; nothing comes from GTA or LSPDFR.
 
 This is the first playable prototype: a town to drive around, traffic, people on the sidewalks,
 lights and siren, running plates, traffic stops, pursuits, arrests and callouts from dispatch.
+v0.2 adds a day/night cycle (a day lasts 24 minutes, with street lamps, lit windows and headlights
+after dark) and weather that changes by itself: clear, cloudy, fog, rain and storms with lightning.
 
 ## Play it on your Vita
 
@@ -30,7 +32,7 @@ Every push to `main` builds a new VPK and makes a new release (v0.1, v0.2 ...) w
 | X | give a warning, or arrest a suspect who gave up |
 | D-pad down | call for backup |
 | D-pad right / left | accept / ignore a callout |
-| Start | pause; X there turns the colour grade on and off (the look test) |
+| Start | pause; X there turns the colour grade on and off (the look test), L / R move the clock an hour, D-pad left / right change the weather |
 
 ## Sound (ElevenLabs)
 

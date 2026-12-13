@@ -12,7 +12,7 @@
 const char *SOUND_NAMES[S_COUNT] = {
   "siren_wail", "siren_yelp", "engine", "city_ambience", "horn", "car_door", "radio_chirp", "handcuffs",
   "tire_screech", "crash", "vo_shift_start", "vo_shots_fired", "vo_running_plate", "vo_plate_clean",
-  "vo_plate_stolen", "vo_backup", "vo_pursuit", "vo_transport"};
+  "vo_plate_stolen", "vo_backup", "vo_pursuit", "vo_transport", "rain", "thunder"};
 
 typedef struct { int16_t *d; int n; } Clip;
 static Clip clips[S_COUNT];
@@ -20,7 +20,8 @@ static int files_loaded;
 
 typedef struct { volatile int active; int clip; double pos, step; float vol; } Voice;
 static Voice voices[NVOICES];
-static volatile float eng_rpm, eng_vol;
+static volatile float eng_rpm, eng_vol, rain_vol;
+static double rain_pos; static float rain_cur;
 static volatile int siren_mode;
 static double eng_pos, siren_pos, amb_pos;
 static float siren_fade;
@@ -126,6 +127,34 @@ static Clip synth(int s) {
     c = new_clip(0.9f);
     for (i = 0; i < c.n; i++) { t = (float)i / CLIP_RATE; lp += (white() - lp) * 0.5f; c.d[i] = s16((lp * expf(-t * 6) + sinf(2 * PI * 55 * t) * expf(-t * 10)) * 0.8f); }
     return c;
+  case S_RAIN:         /* 4 s loop: a soft hiss with drops hitting the car roof */
+    c = new_clip(4.0f);
+    for (i = 0; i < c.n; i++) {
+      float w = white();
+      lp += (w - lp) * 0.35f; lp2 += (lp - lp2) * 0.6f;
+      c.d[i] = s16((lp - lp2 * 0.5f) * 0.45f);
+    }
+    for (i = 0; i < 260; i++) {   /* drops */
+      int at = (int)((white() * 0.5f + 0.5f) * (c.n - 400)), j;
+      float a = 0.15f + 0.2f * (white() * 0.5f + 0.5f);
+      for (j = 0; j < 300; j++) c.d[at + j] = s16(c.d[at + j] / 32000.0f + white() * a * expf(-j / 40.0f));
+    }
+    for (i = 0; i < CLIP_RATE / 4; i++) {
+      float k = (float)i / (CLIP_RATE / 4);
+      c.d[i] = (int16_t)(c.d[i] * k + c.d[c.n - CLIP_RATE / 4 + i] * (1 - k));
+    }
+    c.n -= CLIP_RATE / 4;
+    return c;
+  case S_THUNDER:      /* a crack, then a long rolling rumble */
+    c = new_clip(3.5f);
+    for (i = 0; i < c.n; i++) {
+      t = (float)i / CLIP_RATE;
+      lp += (white() - lp) * 0.04f; lp2 += (lp - lp2) * 0.08f;
+      float roll = (0.6f + 0.4f * sinf(2 * PI * t * 1.3f) * sinf(2 * PI * t * 0.7f)) * expf(-t * 0.9f);
+      float crack = t < 0.25f ? white() * expf(-t * 18) : 0;
+      c.d[i] = s16(lp2 * 9.0f * roll * clampf(t * 8, 0, 1) + crack * 0.6f);
+    }
+    return c;
   default: {           /* a dispatcher line we don't have: a burst of radio tones instead */
     int k = s - S_VO_SHIFT;
     c = new_clip(1.2f);
@@ -181,6 +210,7 @@ void audio_play(int s, float vol, float pitch) {
 }
 void audio_engine(float rpm, float vol) { eng_rpm = rpm; eng_vol = vol; }
 void audio_siren(int mode) { siren_mode = mode; }
+void audio_rain(float vol) { rain_vol = vol; }
 void audio_radio(int s) { radio_clip = s; __sync_synchronize(); radio_req++; radio_busy = 1; }
 int audio_radio_busy(void) { return radio_busy; }
 
@@ -205,6 +235,8 @@ void audio_mix(int16_t *out, int frames, int rate) {
     const Clip *ec = &clips[S_ENGINE], *sc = &clips[last_siren == 2 ? S_SIREN_YELP : S_SIREN_WAIL], *ac = &clips[S_AMBIENCE];
     m += sample(ac, amb_pos, 1) * 0.22f; amb_pos += base; if (ac->n && amb_pos >= ac->n) amb_pos -= ac->n;
     m += sample(ec, eng_pos, 1) * ev; eng_pos += base * (0.7 + er * 1.3); if (ec->n && eng_pos >= ec->n) eng_pos -= ec->n;
+    rain_cur += (rain_vol - rain_cur) * 0.0002f;
+    if (rain_cur > 0.002f) { const Clip *rc = &clips[S_RAIN]; m += sample(rc, rain_pos, 1) * rain_cur; rain_pos += base; if (rc->n && rain_pos >= rc->n) rain_pos -= rc->n; }
     siren_fade += ((sm ? 1.0f : 0.0f) - siren_fade) * 0.0015f;
     if (siren_fade > 0.001f) { m += sample(sc, siren_pos, 1) * 0.42f * siren_fade; siren_pos += base; if (sc->n && siren_pos >= sc->n) siren_pos -= sc->n; }
     for (v = 0; v < NVOICES; v++) {

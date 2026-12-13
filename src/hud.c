@@ -154,3 +154,46 @@ void hud_radar(void) {
   if (G.target && G.target->state != CS_GONE) radar_blip(G.target->p.x, G.target->p.z, 4, G.pursuit ? 0xE03030FF : 0xF08030FF, 1);
   hud_tri(RAD_X, RAD_Y - 8, RAD_X + 6, RAD_Y + 6, RAD_X - 6, RAD_Y + 6, 0xFFFFFFFF);
 }
+
+/* ---- time of day and weather on the screen ---- */
+static uint32_t col3(float r, float g, float b, int a) {
+  return ((uint32_t)(clampf(r, 0, 1) * 255) << 24) | ((uint32_t)(clampf(g, 0, 1) * 255) << 16) | ((uint32_t)(clampf(b, 0, 1) * 255) << 8) | (uint32_t)a;
+}
+
+/* the whole scene times a colour: dark blue at night, orange at dusk, grey under clouds */
+void hud_tint(float r, float g, float b) {
+  if (r > 0.995f && g > 0.995f && b > 0.995f) return;
+  hud_begin();
+  hud_flush();
+  glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+  hud_rect(0, 0, SCREEN_W, SCREEN_H, col3(r, g, b, 255));
+  hud_flush();
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+/* rain: thin slanted streaks falling across the screen */
+void hud_rain(float amount, float t) {
+  int i, n = (int)(amount * 170);
+  if (n <= 0) return;
+  hud_begin();
+  for (i = 0; i < n; i++) {
+    uint32_t h = (uint32_t)i * 2654435761u;
+    float sx = (float)(h % 1000u) / 1000.0f, sp = 0.8f + (float)((h >> 10) % 100u) / 250.0f, ph = (float)((h >> 17) % 1000u) / 1000.0f;
+    float len = 26 + 22 * sp, y = fmodf(ph * (SCREEN_H + 80) + t * 820 * sp, SCREEN_H + 80) - 60, x = sx * (SCREEN_W + 120) - 60 + (y / SCREEN_H) * -40;
+    float dx = -len * 0.18f;
+    int a = (int)(40 + 50 * (sp - 0.8f) * 2.5f);
+    hud_tri(x, y, x + 1.6f, y, x + dx + 1.6f, y + len, (0xC8D2DC00u | (uint32_t)a));
+    hud_tri(x, y, x + dx + 1.6f, y + len, x + dx, y + len, (0xC8D2DC00u | (uint32_t)a));
+  }
+  hud_flush();
+}
+
+/* a lightning flash */
+void hud_flash(float amount) {
+  if (amount <= 0.01f) return;
+  hud_begin();
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+  hud_rect(0, 0, SCREEN_W, SCREEN_H, col3(0.85f, 0.88f, 1.0f, (int)(clampf(amount, 0, 1) * 200)));
+  hud_flush();
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}

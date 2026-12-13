@@ -103,6 +103,19 @@ static void font_glyph(Img *im, int ox, int oy, int ch, uint32_t rgb, int scale)
         for (sy = 0; sy < scale; sy++) for (sx = 0; sx < scale; sx++) put(im, ox + c * scale + sx, oy + r * scale + sy, rgb, 255);
 }
 
+static int wet_roads;
+
+/* where the window glass is in each wall texture (for the lit-window copies) */
+static int window_px(int t, int x, int y) {
+  switch (t) {
+  case T_BRICK_LIT:  return x >= 10 && x <= 21 && y >= 8 && y <= 24 && x != 16;
+  case T_OFFICE_LIT: return y >= 9 && y <= 26 && x >= 2 && x <= 29 && x != 15 && x != 16;
+  case T_GLASS_LIT:  return x % 16 != 0 && y % 16 != 0;
+  case T_SIDING_LIT: return x >= 11 && x <= 20 && y >= 11 && y <= 22 && x != 15;
+  }
+  return 0;
+}
+
 /* ---- one generator per texture (x right, y up unless noted) ---- */
 static void gen(Img *im, int t) {
   int x, y, w = im->w, h = im->h;
@@ -153,9 +166,25 @@ static void gen(Img *im, int t) {
         float d = 1.0f - sqrtf(dx * dx + dy * dy); d = clampf(d, 0, 1); a = (int)(d * d * 255); c = 0xFFFFFF; break; }
       case T_FONT: c = 0xFFFFFF; a = 0; break;
       case T_SIGN: c = 0x1C3E8C; break;
+      case T_BRICK_LIT: case T_OFFICE_LIT: case T_GLASS_LIT: case T_SIDING_LIT:
+        /* warm room light where the glass is, black (adds nothing) everywhere else */
+        c = 0x000000;
+        if (window_px(t, x, y)) {
+          float k = 0.80f + 0.20f * n + 0.15f * (float)y / h;
+          if (t == T_GLASS_LIT) k *= noise(x / 16, y / 16, 77) > 0.45f ? 0.55f : 0.12f;   /* some panes dark */
+          if (t == T_OFFICE_LIT) k *= noise(x / 7, 0, 78) > 0.3f ? 1.0f : 0.25f;          /* some desks dark */
+          c = rgbf(255 * k, 212 * k, 140 * k);
+        }
+        break;
       default: c = 0xFFFFFF; break;
       }
-      if (t != T_WHITE && t != T_GLOW && t != T_FONT) c = grade_rgb(c);
+      if (wet_roads && (t == T_ROAD || t == T_ROADLINE || t == T_SIDEWALK)) {   /* rain: darker, with shine */
+        uint32_t r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        float k = 0.62f;
+        c = rgbf(r * k, g * k, b * k + 6);
+        if (noise(x, y, 91) > 0.975f) c = 0x7C848C;
+      }
+      if (t != T_WHITE && t != T_GLOW && t != T_FONT && t < T_FIRST_LIT) c = grade_rgb(c);
       put(im, x, y, c, a);
     }
   if (t == T_FONT) {   /* 16 x 4 cells of 8x8, top row first */
@@ -169,19 +198,16 @@ static void gen(Img *im, int t) {
   }
 }
 
-void tex_build(int graded) {
-  static const int size[T_COUNT][2] = {
+static const int TEX_SIZE[T_COUNT][2] = {
     [T_WHITE] = {8, 8}, [T_ROAD] = {32, 32}, [T_ROADLINE] = {32, 32}, [T_SIDEWALK] = {32, 32}, [T_GRASS] = {32, 32},
     [T_BRICK] = {32, 32}, [T_OFFICE] = {32, 32}, [T_GLASS] = {32, 32}, [T_SIDING] = {32, 32}, [T_ROOF] = {32, 32},
     [T_METAL] = {32, 32}, [T_WATER] = {32, 32}, [T_WOOD] = {32, 32}, [T_SIGN] = {64, 16}, [T_GLOW] = {32, 32},
-    [T_FONT] = {128, 32}};
-  int t;
-  grade_on = graded;
-  if (!built) { glGenTextures(T_COUNT, tex_id); built = 1; }
-  for (t = 0; t < T_COUNT; t++) {
-    Img im; im.w = size[t][0]; im.h = size[t][1];
+    [T_FONT] = {128, 32}, [T_BRICK_LIT] = {32, 32}, [T_OFFICE_LIT] = {32, 32}, [T_GLASS_LIT] = {32, 32},
+    [T_SIDING_LIT] = {32, 32}};
+static void make_tex(int t) {
+    Img im; im.w = TEX_SIZE[t][0]; im.h = TEX_SIZE[t][1];
     im.p = (uint8_t *)calloc(im.w * im.h, 4);
-    if (!im.p) continue;
+    if (!im.p) return;
     gen(&im, t);
     glBindTexture(GL_TEXTURE_2D, tex_id[t]);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, t == T_FONT ? GL_NEAREST : GL_LINEAR);
@@ -190,7 +216,19 @@ void tex_build(int graded) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (t == T_FONT || t == T_GLOW || t == T_SIGN) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, im.w, im.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, im.p);
     free(im.p);
-  }
+}
+
+void tex_build(int graded) {
+  int t;
+  grade_on = graded;
+  if (!built) { glGenTextures(T_COUNT, tex_id); built = 1; }
+  for (t = 0; t < T_COUNT; t++) make_tex(t);
+}
+
+void tex_set_wet(int wet) {
+  if (wet == wet_roads || !built) { wet_roads = wet; return; }
+  wet_roads = wet;
+  make_tex(T_ROAD); make_tex(T_ROADLINE); make_tex(T_SIDEWALK);
 }
 
 void tex_bind(int t) { glBindTexture(GL_TEXTURE_2D, tex_id[t]); }
