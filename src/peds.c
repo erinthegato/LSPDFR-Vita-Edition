@@ -1,6 +1,8 @@
 /* People on the sidewalks. Each one walks round a block; at the corners some cross the road, waiting for
    the traffic lights first. They stop to look at a traffic stop, run from crashes, and get knocked over
-   (and get back up) if the police car hits them. Only the ~30 people near the player exist at a time. */
+   (and get back up) if the police car hits them. Only the ~30 people near the player exist at a time.
+   Each has a made-up name and may have a warrant or be carrying something illegal, which the officer
+   finds out on foot (foot.c). Suspects run, get tackled and get cuffed here. */
 #include <stdio.h>
 #include "game.h"
 
@@ -11,6 +13,19 @@
 
 static Rng prng = {0x9ED5A11Eu};
 
+/* made-up names (first and last names put together at random) */
+static const char *FIRST[24] = {"ALEX", "JORDAN", "SAM", "RILEY", "CASEY", "MORGAN", "TAYLOR", "DREW", "JAMIE", "ROBIN",
+  "AVERY", "QUINN", "DANA", "LEE", "PAT", "SKYLER", "REESE", "JESSE", "CAMERON", "BLAKE", "KENDALL", "ELLIS", "HARPER", "NOEL"};
+static const char *LAST[24] = {"MARSH", "OKAFOR", "LINDQVIST", "BRENNAN", "VOSS", "DELGADO", "PRUITT", "HALVORSEN", "NAKATA",
+  "ABARA", "KESSLER", "MORROW", "FENWICK", "ROURKE", "CALLOWAY", "STRAND", "IBARRA", "WHITLOCK", "DUVALL", "PEMBERTON",
+  "KOVAC", "ASHBY", "TREMAINE", "OYELARAN"};
+const char *person_name(int name) {
+  static char buf[4][32]; static int k;
+  k = (k + 1) & 3;
+  snprintf(buf[k], sizeof buf[k], "%s %s", FIRST[(name / 24) % 24], LAST[name % 24]);
+  return buf[k];
+}
+
 static V3 loop_pos(int bi, int bj, float s) {
   float x0 = bi * BLOCK + INSET, z0 = bj * BLOCK + INSET;
   s = fmodf(s, PER); if (s < 0) s += PER;
@@ -19,10 +34,11 @@ static V3 loop_pos(int bi, int bj, float s) {
   if (s < 3 * SIDE_L) return v3(x0 + SIDE_L - (s - 2 * SIDE_L), 0, z0 + SIDE_L);
   return v3(x0, 0, z0 + SIDE_L - (s - 3 * SIDE_L));
 }
+V3 peds_loop_pos(int bi, int bj, float s) { return loop_pos(bi, bj, s); }
 static int block_ok(int i, int j) { return i >= 0 && i < NBX && j >= 0 && j < NBZ - 1; }
 
 static void ped_place(Ped *p, float min_d) {
-  V3 pp = G.pl ? G.pl->p : STATION_SPAWN;
+  V3 pp = G.pl ? player_pos() : STATION_SPAWN;
   int tries;
   for (tries = 0; tries < 200; tries++) {
     V3 q;
@@ -37,6 +53,42 @@ static void ped_place(Ped *p, float min_d) {
   p->look = rng_int(&prng, NLOOK); p->phase = rng_f(&prng) * 6; p->dodge = 0;
   p->wdir = (rng_f(&prng) < 0.5f) ? 1.0f : -1.0f;
   p->state = PS_WALK; p->timer = 0;
+  p->name = rng_int(&prng, 24 * 24);
+  p->warrant = rng_f(&prng) < 0.08f; p->contraband = rng_f(&prng) < 0.10f; p->suspect = 0;
+  p->id_checked = p->frisked = p->scene = 0;
+}
+
+int ped_is_busy(const Ped *p) {
+  return p->scene || p->state == PS_HELD || p->state == PS_SUSPECT_RUN || p->state == PS_SUBDUED ||
+         p->state == PS_CUFFED || p->state == PS_LOITER || p->state == PS_FIGHT || p->state == PS_HURT;
+}
+
+/* back to the sidewalk and on their way */
+void peds_release(Ped *p) {
+  if (G.held == p) G.held = NULL;
+  p->scene = 0; p->suspect = 0;
+  p->state = PS_RETURN; p->timer = 0;
+}
+void peds_remove(Ped *p) { if (G.held == p) G.held = NULL; ped_place(p, 110); }
+
+/* someone far from the officer (and not busy), taken off the street to be put in a callout scene */
+Ped *peds_borrow(V3 at, float min_dist) {
+  V3 me = player_pos();
+  int i, best = -1; float bd = -1;
+  for (i = 0; i < G.npeds; i++) {
+    Ped *p = &G.peds[i];
+    float dx = p->p.x - me.x, dz = p->p.z - me.z, d2 = dx * dx + dz * dz;
+    if (ped_is_busy(p) || p->state == PS_DOWN) continue;
+    if (d2 > bd) { bd = d2; best = i; }
+  }
+  (void)min_dist;
+  if (best < 0) return NULL;
+  {
+    Ped *p = &G.peds[best];
+    ped_place(p, 0);   /* fresh identity */
+    p->p = at; p->p.y = 0; p->scene = 1; p->state = PS_LOITER; p->timer = 0;
+    return p;
+  }
 }
 
 void peds_init(void) {
@@ -52,7 +104,7 @@ void peds_scare(V3 at, float radius) {
   for (i = 0; i < G.npeds; i++) {
     Ped *p = &G.peds[i];
     float dx = p->p.x - at.x, dz = p->p.z - at.z;
-    if (p->state == PS_DOWN || p->state == PS_FLEE || dx * dx + dz * dz > radius * radius) continue;
+    if (p->state == PS_DOWN || p->state == PS_FLEE || ped_is_busy(p) || dx * dx + dz * dz > radius * radius) continue;
     p->state = PS_FLEE; p->threat = at; p->timer = rng_range(&prng, 4.5f, 7.0f);
   }
 }
@@ -88,17 +140,31 @@ static void face_to(Ped *p, float x, float z) {
   if (fabsf(x - p->p.x) + fabsf(z - p->p.z) > 1e-4f) p->face = atan2f(x - p->p.x, z - p->p.z);
 }
 
+static void move_away(Ped *p, V3 from, float speed, float dt, float wobble) {
+  float ax = p->p.x - from.x, az = p->p.z - from.z, al = sqrtf(ax * ax + az * az);
+  if (al < 0.01f) { ax = 1; az = 0; al = 1; }
+  ax /= al; az /= al;
+  if (wobble != 0) { float w = sinf(G.t * 0.7f + p->name) * wobble, nx = ax - az * w, nz = az + ax * w; ax = nx; az = nz; }
+  p->p.x += ax * speed * dt; p->p.z += az * speed * dt;
+  world_push(&p->p.x, &p->p.z, 0.4f);
+  face_to(p, p->p.x + ax, p->p.z + az);
+}
+
 static void ped_update(Ped *p, float dt) {
   Car *pl = G.pl;
+  V3 me = player_pos();
   float dx = pl->p.x - p->p.x, dz = pl->p.z - p->p.z, d2 = dx * dx + dz * dz;
+  float mx = me.x - p->p.x, mz = me.z - p->p.z, md2 = mx * mx + mz * mz;
   float hurry = 1.0f + 0.35f * E.rain;
   int watching = G.lights && fabsf(pl->speed) < 1.0f && d2 < 24.0f * 24.0f;
 
   /* hit by the police car */
-  if (p->state != PS_DOWN && d2 < 1.9f * 1.9f && fabsf(pl->speed) > 4.0f) {
-    p->state = PS_DOWN; p->timer = 3.5f; p->threat = pl->p;
+  if (p->state != PS_DOWN && p->state != PS_SUBDUED && p->state != PS_HURT && p->state != PS_CUFFED &&
+      d2 < 1.9f * 1.9f && fabsf(pl->speed) > 4.0f) {
+    if (p->state == PS_SUSPECT_RUN) { p->state = PS_SUBDUED; say("SUSPECT DOWN", 2.5f); }   /* stopped the hard way */
+    else { p->state = PS_DOWN; p->timer = 3.5f; p->threat = pl->p; if (G.held == p) G.held = NULL;
+      snprintf(G.msg, sizeof G.msg, "WATCH OUT FOR PEDESTRIANS"); G.msg_t = 2.5f; }
     audio_play(S_CRASH, 0.35f, 1.6f);
-    snprintf(G.msg, sizeof G.msg, "WATCH OUT FOR PEDESTRIANS"); G.msg_t = 2.5f;
     pl->speed *= 0.8f;
   }
 
@@ -168,6 +234,38 @@ static void ped_update(Ped *p, float dt) {
     p->timer -= dt;
     if (p->timer <= 0) { p->state = PS_FLEE; p->timer = 4; }
     break;
+  case PS_HELD:   /* stopped by the officer: stands and faces them */
+    face_to(p, me.x, me.z);
+    break;
+  case PS_LOITER:   /* hanging about (a callout scene); turns to look at the officer when close */
+    if (md2 < 15.0f * 15.0f) face_to(p, me.x, me.z);
+    break;
+  case PS_FIGHT:    /* shoving the other person in the fight */
+    p->phase += dt * 9;
+    if (p->scene && G.scene_a && G.scene_b) { Ped *o = (p == G.scene_a) ? G.scene_b : G.scene_a; face_to(p, o->p.x, o->p.z); }
+    break;
+  case PS_SUSPECT_RUN: {   /* running from the police; slows down after a while */
+    float sp = (G.on_foot ? 5.0f : 5.6f) - fminf(p->timer, 20.0f) * 0.04f;
+    p->timer += dt;
+    move_away(p, me, sp, dt, 0.5f);
+    p->phase += dt * 15;
+    if (G.on_foot && md2 < 1.4f * 1.4f) {   /* tackled */
+      p->state = PS_SUBDUED; p->timer = 0;
+      audio_play(S_CRASH, 0.25f, 1.9f);
+      say("SUSPECT DOWN! PRESS UP TO ARREST", 3);
+    } else if (md2 > 110.0f * 110.0f) {
+      if (p->scene) G.scene_fail = 1;
+      say("THE SUSPECT GOT AWAY", 3.5f);
+      peds_release(p);
+    }
+    break; }
+  case PS_SUBDUED: case PS_HURT:   /* on the ground */
+    break;
+  case PS_CUFFED:   /* waiting for the transport, then taken away */
+    p->timer -= dt;
+    if (G.held == p) G.held = NULL;
+    if (p->timer <= 0) peds_remove(p);
+    break;
   case PS_RETURN: {   /* back to the nearest sidewalk loop */
     int bi = (int)floorf(p->p.x / BLOCK), bj = (int)floorf(p->p.z / BLOCK), k, best = 0;
     float bd = 1e9f, x0, z0, s_c[4];
@@ -194,8 +292,8 @@ static void ped_update(Ped *p, float dt) {
     break; }
   }
   p->p.y = 0;
-  dx = pl->p.x - p->p.x; dz = pl->p.z - p->p.z;
-  if (dx * dx + dz * dz > 230.0f * 230.0f) ped_place(p, 110);   /* too far away: someone new, out of sight */
+  mx = me.x - p->p.x; mz = me.z - p->p.z;
+  if (mx * mx + mz * mz > 230.0f * 230.0f && !ped_is_busy(p)) ped_place(p, 110);   /* too far away: someone new, out of sight */
 }
 
 void peds_update(float dt) {

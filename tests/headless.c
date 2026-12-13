@@ -73,6 +73,30 @@ static void press(unsigned b) { in.buttons |= b; frames(1); in.buttons &= ~b; fr
 static float dist_xz(V3 a, V3 b) { float dx = a.x - b.x, dz = a.z - b.z; return sqrtf(dx * dx + dz * dz); }
 /* puts the camera somewhere and points it at something (for scenery screenshots) */
 static void look(V3 eye, V3 at) { G.cam_eye = eye; G.cam_at = at; }
+/* on foot: push the left stick toward a point (worked out from where the camera faces) */
+static void stick_toward(V3 to) {
+  V3 f = vsub(G.cam_at, G.cam_eye), d = vsub(to, G.me), r;
+  float fl, dl;
+  f.y = 0; d.y = 0; fl = vlen(f); dl = vlen(d);
+  if (fl < 1e-3f || dl < 1e-3f) { in.lx = in.ly = 0; return; }
+  f = vscale(f, 1 / fl); d = vscale(d, 1 / dl); r = v3(-f.z, 0, f.x);
+  in.ly = -vdot(d, f); in.lx = vdot(d, r);
+}
+/* runs after a suspect until they are tackled (or time runs out); 1 if tackled */
+static int chase(Ped *p, float secs) {
+  int k;
+  in.buttons = BTN_R;
+  for (k = 0; k < (int)(secs * 30) && p->state == PS_SUSPECT_RUN; k++) { stick_toward(p->p); frames(1); }
+  in.buttons = 0; in.lx = in.ly = 0;
+  return p->state == PS_SUBDUED;
+}
+/* the officer, on foot, at a spot (and the camera snapped behind) */
+static void put_me(V3 at) { G.me = at; G.me.y = 0; G.cam_eye = vadd(at, v3(0, 2.3f, -4.2f)); G.cam_at = vadd(at, v3(0, 1.5f, 0)); G.foot_cam_yaw = PI; }
+static Ped *ped_here(int i, V3 at) {
+  Ped *p = &G.peds[i];
+  p->p = at; p->state = PS_IDLE; p->timer = 30; p->scene = 0; p->suspect = 0; p->id_checked = p->frisked = 0;
+  return p;
+}
 
 int main(int argc, char **argv) {
   clock_t t0;
@@ -187,7 +211,7 @@ int main(int argc, char **argv) {
   }
 
   /* a callout */
-  G.target = NULL; G.callout_timer = 0.01f; frames(2);
+  G.target = NULL; G.callout_timer = 0.01f; callout_force = CT_SHOTS; frames(2);
   CHECK(G.callout_state == 1, "dispatch offers a callout");
   press(BTN_RIGHT);
   CHECK(G.callout_state == 2, "Right accepts it");
@@ -321,6 +345,141 @@ int main(int argc, char **argv) {
     G.clock_min = 12 * 60; env_set_weather(W_CLEAR, 1); env_update(0, G.clock_min);
     G.prompt[0] = 0; G.msg_t = 0;
     look(v3(486, 2.0f, 396), v3(500, 1.0f, 410)); shot("21_people_crossing");
+  }
+
+  /* v0.4: on foot */
+  {
+    Ped *p; Car *c = &G.cars[6];
+    int a0, k2, type;
+    V3 m0;
+    G.clock_min = 13 * 60; env_set_weather(W_CLEAR, 1); env_update(0, G.clock_min);
+    G.target = NULL; G.pursuit = 0; G.siren = 0; G.lights = 1; G.callout_state = 0; G.callout_timer = 999;
+    G.pl->p = v3(450, 0, 300 + LANE_OFF); G.pl->yaw = PI / 2; G.pl->speed = 8;
+    press(BTN_TRIANGLE);
+    CHECK(!G.on_foot, "you can't get out while the car is moving");
+    G.pl->speed = 0; frames(2);
+    press(BTN_TRIANGLE);
+    CHECK(G.on_foot && dist_xz(G.me, G.pl->p) < 3.0f, "Triangle gets out of the stopped car");
+    frames(20);
+    G.prompt[0] = 0; G.msg_t = 0; G.sub_t = 0;
+    shot("22_on_foot");
+    m0 = G.me; in.ly = -1; frames(60); in.ly = 0;
+    CHECK(dist_xz(G.me, m0) > 3.5f && dist_xz(G.me, m0) < 7.0f, "the officer walks (%.1f m in 2 s)", dist_xz(G.me, m0));
+    m0 = G.me; in.ly = -1; in.buttons = BTN_R; frames(30); in.ly = 0; in.buttons = 0;
+    CHECK(G.me_speed > 5.0f || dist_xz(G.me, m0) > 4.0f, "holding R runs (%.1f m in 1 s)", dist_xz(G.me, m0));
+    put_me(vadd(G.pl->p, v3(0, 0, 0.2f))); frames(2);
+    CHECK(dist_xz(G.me, G.pl->p) > 1.0f, "the officer can't walk through the car");
+
+    /* stopping someone: ID check, then an arrest for the warrant */
+    put_me(v3(430, 0, 300 + 8.6f));
+    p = ped_here(0, v3(431.2f, 0, 300 + 8.6f)); p->warrant = 1; p->contraband = 0; p->scene = 1;   /* scene: won't run */
+    a0 = G.arrests;
+    press(BTN_CROSS);
+    CHECK(G.held == p && p->state == PS_HELD, "X stops a person on foot");
+    press(BTN_UP);
+    CHECK(p->state == PS_HELD && G.arrests == a0, "no arrest without a reason");
+    press(BTN_SQUARE); frames(60);
+    CHECK(p->id_checked, "Square has dispatch check their ID (%s)", person_name(p->name));
+    G.msg_t = 0; frames(2);
+    shot("23_stop_person");
+    press(BTN_UP);
+    CHECK(p->state == PS_CUFFED && G.arrests == a0 + 1, "a warrant means Up arrests them");
+    frames(30 * 7);
+    CHECK(p->state != PS_CUFFED && dist_xz(p->p, G.me) > 50, "the transport takes them away");
+
+    /* frisking finds something illegal */
+    p = ped_here(1, v3(431.2f, 0, 300 + 8.6f)); p->warrant = 0; p->contraband = 1; p->scene = 1;
+    press(BTN_CROSS); press(BTN_CIRCLE);
+    CHECK(p->frisked && strstr(G.msg, "FOUND ") != NULL, "Circle frisks them (%s)", G.msg);
+    press(BTN_UP);
+    CHECK(p->state == PS_CUFFED, "something illegal means Up arrests them");
+    frames(30 * 7);
+
+    /* letting someone go */
+    p = ped_here(2, v3(431.2f, 0, 300 + 8.6f)); p->warrant = 0; p->contraband = 0;
+    press(BTN_CROSS);
+    press(BTN_CROSS);
+    CHECK(G.held == NULL && p->state != PS_HELD && p->state != PS_CUFFED, "X again lets them go");
+
+    /* a foot chase, ending in a tackle */
+    put_me(v3(394, 0, 300));
+    p = ped_here(3, v3(400, 0, 300)); p->state = PS_SUSPECT_RUN; p->suspect = 1; p->timer = 0;
+    frames(10);
+    G.prompt[0] = 0; G.msg_t = 0; G.sub_t = 0;
+    look(vadd(G.me, v3(-3.5f, 2.4f, -2.5f)), vadd(p->p, v3(0, 1, 0)));
+    shot("24_foot_chase");
+    CHECK(chase(p, 25), "the officer catches up and tackles the suspect");
+    press(BTN_UP);
+    CHECK(p->state == PS_CUFFED, "Up arrests the tackled suspect");
+    frames(30 * 7);
+
+    /* a traffic stop, at the driver's door */
+    c->state = CS_STOPPED; c->speed = 0; c->dir = 0; c->yaw = PI / 2; c->lane = 500 + LANE_OFF; c->along_next = 600;
+    c->p = v3(320, 0, 500 + LANE_OFF + 2.3f); c->stolen = 0; c->drv_record = 1; c->drv_checked = 0;
+    put_me(vadd(c->p, v3(0.3f, 0, -1.6f)));
+    G.target = c; frames(5);
+    a0 = G.arrests;
+    press(BTN_UP);
+    CHECK(c->state == CS_STOPPED && G.arrests == a0, "no arresting the driver before a reason");
+    press(BTN_SQUARE); frames(60);
+    CHECK(c->drv_checked, "Square checks the driver's licence (%s)", G.sub);
+    G.msg_t = 0; frames(1);
+    shot("25_driver_door");
+    press(BTN_UP);
+    CHECK(G.arrests == a0 + 1 && c->state == CS_PARKED && G.target == NULL, "a suspended licence means Up arrests the driver");
+    c = &G.cars[7];
+    c->state = CS_STOPPED; c->speed = 0; c->dir = 0; c->yaw = PI / 2; c->lane = 500 + LANE_OFF; c->along_next = 600;
+    c->p = v3(360, 0, 500 + LANE_OFF + 2.3f); c->stolen = 0; c->drv_record = 0; c->drv_checked = 0;
+    put_me(vadd(c->p, v3(0.3f, 0, -1.6f)));
+    G.target = c; frames(5);
+    k2 = G.stops_done;
+    press(BTN_CIRCLE);
+    CHECK(G.stops_done == k2 + 1 && c->state == CS_DRIVE, "Circle writes a ticket and the driver goes");
+
+    /* the callouts handled on foot */
+    for (type = CT_SHOPLIFT; type < CT_COUNT; type++) {
+      int done0 = G.callouts_done, ok = 0;
+      G.target = NULL; G.held = NULL;
+      callout_force = type; G.callout_state = 0; G.callout_timer = 0.01f; frames(2);
+      press(BTN_RIGHT);
+      if (G.callout_state != 2) { CHECK(0, "%s callout offered and accepted", CALLOUT_NAMES[type]); continue; }
+      put_me(vadd(G.callout_pos, v3(0, 0, 0))); frames(2);
+      CHECK(G.callout_state == 3 && G.scene_a, "%s: the scene is there when you arrive", CALLOUT_NAMES[type]);
+      if (!G.scene_a) continue;
+      p = G.scene_a;
+      if (type == CT_FIGHT) {
+        /* step back and watch first */
+        G.scene_a->state = PS_FIGHT;
+        G.prompt[0] = 0; G.msg_t = 0; G.sub_t = 0;
+        look(vadd(p->p, v3(5, 2.0f, 4)), vadd(p->p, v3(-0.5f, 1.0f, 0)));
+        G.on_foot = 0; shot("26_fight_callout"); G.on_foot = 1;   /* the officer out of the picture */
+        frames(2);
+      }
+      if (type == CT_SHOPLIFT || type == CT_FIGHT) {
+        frames(3);
+        if (chase(p, 30)) { press(BTN_UP); }
+        if (type == CT_FIGHT && G.scene_b && G.scene_b->scene) {
+          Ped *b = G.scene_b;
+          put_me(vadd(b->p, v3(1.0f, 0, 0))); frames(1);
+          press(BTN_CROSS); press(BTN_CROSS);
+        }
+      } else if (type == CT_SUSPICIOUS) {
+        put_me(vadd(p->p, v3(1.0f, 0, 0))); frames(1);
+        press(BTN_CROSS); press(BTN_SQUARE); frames(60);
+        if (p->warrant) press(BTN_UP); else press(BTN_CROSS);
+      } else if (type == CT_PERSON_DOWN) {
+        put_me(vadd(p->p, v3(1.0f, 0, 0))); frames(1);
+        press(BTN_CROSS); frames(30 * 8);
+      }
+      for (k2 = 0; k2 < 30 * 8 && G.callout_state == 3; k2++) frames(1);
+      ok = G.callout_state == 0 && G.callouts_done == done0 + 1;
+      CHECK(ok, "%s: handled on foot, callout complete", CALLOUT_NAMES[type]);
+    }
+    callout_force = -1;
+    put_me(vadd(G.pl->p, v3(-1.5f, 0, 2))); frames(2);
+    press(BTN_TRIANGLE);
+    CHECK(!G.on_foot, "Triangle beside the car gets back in");
+    G.lights = 0;
   }
 
   /* a long drive with traffic, to look for crashes */

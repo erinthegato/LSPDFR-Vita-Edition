@@ -12,6 +12,12 @@ v0.3 adds traffic lights (cars stop at red, keep their distance, honk when stuck
 your siren) and about 30 people nearby who walk, wait at the lights to cross, stop to watch a traffic
 stop, run from crashes, and get knocked over if you hit them.
 
+v0.4 adds getting out of the car. On foot you can stop people, have dispatch check their ID, frisk them
+and arrest them when there's a reason (a warrant or something illegal). Suspects may run, and you can
+chase and tackle them. At a traffic stop you walk up to the driver's door to check their licence, write
+a ticket or arrest them. Four new callouts are handled on foot: a shoplifter, a fight, a suspicious
+person and a person down. Everyone has a made-up name.
+
 ## Play it on your Vita
 
 1. Open **Releases** on the right of this page and download `LSPDFR-Vita.vpk` from the newest one.
@@ -35,6 +41,13 @@ Every push to `main` builds a new VPK and makes a new release (v0.1, v0.2 ...) w
 | X | give a warning, or arrest a suspect who gave up |
 | D-pad down | call for backup |
 | D-pad right / left | accept / ignore a callout |
+| Triangle | get out of the stopped car, or back in when you're beside it |
+| **On foot** | |
+| Left stick / R | walk / hold to run |
+| X | stop the person in front of you, or let them go; talk to a driver |
+| Square | ask dispatch to check their ID (or the driver's licence) |
+| Circle | frisk them; at a driver's door, write a ticket |
+| D-pad up | arrest (only with a reason: a warrant, something illegal, or a suspect who ran) |
 | Start | pause; X there turns the colour grade on and off (the look test), L / R move the clock an hour, D-pad left / right change the weather |
 
 ## Sound (ElevenLabs)

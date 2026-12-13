@@ -83,19 +83,29 @@ typedef struct {
   int stolen, plate_known, rams;
   float timer, close_time;
   float honk_t, wait_t;  /* traffic: honking at whatever blocks it, time spent stuck */
+  int drv_name, drv_record, drv_checked;   /* the driver: name, 0 valid / 1 suspended / 2 warrant */
   int yielding;          /* pulled to the side for a siren */
   char plate[8];
 } Car;
 #define MAX_CARS 20
 #define MAX_PEDS 32
-enum { PS_WALK, PS_WAIT, PS_CROSS, PS_IDLE, PS_WATCH, PS_FLEE, PS_DOWN, PS_RETURN };
+enum { PS_WALK, PS_WAIT, PS_CROSS, PS_IDLE, PS_WATCH, PS_FLEE, PS_DOWN, PS_RETURN,
+       PS_HELD, PS_SUSPECT_RUN, PS_SUBDUED, PS_CUFFED, PS_LOITER, PS_FIGHT, PS_HURT };
 typedef struct {
   V3 p; float face, wdir, s, phase, dodge; int block_i, block_j, look;
   int state; float timer;
   V3 from, to;              /* crossing the road, or walking back to the sidewalk */
   int next_i, next_j; float next_s;
   V3 threat;
+  int name, warrant, contraband, suspect;   /* who they are (checked on foot) */
+  int id_checked, frisked, scene;           /* scene: part of a callout, so never swapped for someone new */
 } Ped;
+const char *person_name(int name);
+V3 peds_loop_pos(int bi, int bj, float s);
+void peds_release(Ped *p);              /* back to walking */
+void peds_remove(Ped *p);               /* taken away (arrested): someone new, out of sight */
+Ped *peds_borrow(V3 at, float min_dist); /* someone out of sight, moved to a callout scene */
+int ped_is_busy(const Ped *p);          /* held, chased, cuffed, hurt or part of a scene */
 void peds_init(void);
 void peds_update(float dt);
 void peds_scare(V3 at, float radius);   /* a crash or a siren: people nearby run away */
@@ -111,6 +121,7 @@ void glow_add_ground(V3 p, float size, uint32_t rgba);  /* a pool of light on th
 void car_player_update(Car *c, const Input *in, float dt);
 Car *car_ahead(const Car *from, float range, float cone_cos);
 void car_respawn(Car *c);
+void actors_draw_me(M4 view);           /* the officer, on foot */
 V3 car_fwd(const Car *c);
 
 /* ---- sound ---- */
@@ -175,16 +186,36 @@ typedef struct {
   unsigned prev_buttons;
   char msg[64]; float msg_t;
   char sub[96]; float sub_t;
-  char prompt[64];
+  char prompt[64], prompt2[64];   /* prompt2: a second line of buttons */
   int paused, quit;
   /* police work */
   Car *target;                 /* car being stopped or chased */
   int pursuit;
-  int callout_state;           /* 0 none, 1 offered, 2 en route */
+  int callout_state;           /* 0 none, 1 offered, 2 en route, 3 at the scene */
   V3 callout_pos; float callout_timer;
   int arrests, callouts_done, stops_done;
   float plate_wait; Car *plate_car;
   float screech_cd, crash_cd;
+  /* on foot (v0.4) */
+  int on_foot; V3 me; float me_yaw, me_speed, me_phase, foot_cam_yaw;
+  Ped *held;                   /* the person the officer stopped */
+  float check_wait; int check_what;   /* dispatch checking an ID (1 person, 2 driver) */
+  int callout_type, scene_fail; Ped *scene_a, *scene_b; float scene_t;
+  char sub_who[16];
 } Game;
 extern Game G;
+enum { CT_SHOTS, CT_SHOPLIFT, CT_FIGHT, CT_SUSPICIOUS, CT_PERSON_DOWN, CT_COUNT };
+V3 player_pos(void);         /* the officer: on foot, or the police car */
+void say(const char *s, float secs);
+void radio(int line);
+void speak(const char *who, const char *line);   /* a subtitle from someone at the scene */
+void foot_update(const Input *in, unsigned press, float dt);
+void foot_callout_setup(void);
+void foot_callout_update(float dt);
+V3 foot_callout_spot(void);
+void foot_callout_offer_text(int type);
+void foot_get_out(void);
+void foot_get_in(void);
+extern const char *CALLOUT_NAMES[CT_COUNT];
+extern int callout_force;   /* tests: -1 rolls for the next callout, or a CT_ value */
 #endif

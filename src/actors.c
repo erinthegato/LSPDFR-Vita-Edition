@@ -9,7 +9,7 @@
 #define N_SEDAN_COL 7
 #define N_VAN_COL 4
 #define N_PED 6
-static Mesh M_POLICE, M_SEDAN[N_SEDAN_COL], M_VAN[N_VAN_COL], M_PEDM[N_PED];
+static Mesh M_POLICE, M_SEDAN[N_SEDAN_COL], M_VAN[N_VAN_COL], M_PEDM[N_PED], M_COP;
 static const uint32_t SEDAN_COL[N_SEDAN_COL] = {0x8A1E1E, 0x1E3A6A, 0xD8D4C8, 0x2A2A2E, 0x5A6A3A, 0xC8A02A, 0x7A7E84};
 static const uint32_t VAN_COL[N_VAN_COL] = {0xE8E8E4, 0x3A5A8A, 0x8A3A2A, 0x6A6E72};
 static Rng arng = {0xC0FFEE11u};
@@ -65,6 +65,14 @@ void actors_build_models(void) {
   for (i = 0; i < N_SEDAN_COL; i++) { mesh_free(&M_SEDAN[i]); sedan(&b, SEDAN_COL[i], 0); mesh_upload(&M_SEDAN[i], &b); b.n = 0; }
   for (i = 0; i < N_VAN_COL; i++) { mesh_free(&M_VAN[i]); van(&b, VAN_COL[i]); mesh_upload(&M_VAN[i], &b); b.n = 0; }
   for (i = 0; i < N_PED; i++) { mesh_free(&M_PEDM[i]); person(&b, shirts[i], pants[i], skin[i]); mesh_upload(&M_PEDM[i], &b); b.n = 0; }
+  /* the officer: navy uniform, belt, badge and cap */
+  mesh_free(&M_COP);
+  person(&b, 0x22304E, 0x1A2132, 0xC89878);
+  mb_box(&b, -0.26f, 0.84f, -0.15f, 0.26f, 0.94f, 0.15f, 0x111111);       /* belt */
+  mb_box(&b, -0.17f, 1.28f, 0.14f, -0.07f, 1.38f, 0.16f, 0xE0C060);       /* badge */
+  mb_box(&b, -0.14f, 1.74f, -0.14f, 0.14f, 1.84f, 0.15f, 0x1A2238);       /* cap */
+  mb_box(&b, -0.13f, 1.74f, 0.13f, 0.13f, 1.77f, 0.25f, 0x111111);        /* peak */
+  mesh_upload(&M_COP, &b); b.n = 0;
   mb_free(&b);
 }
 
@@ -121,6 +129,8 @@ void car_respawn(Car *c) {
   c->color = rng_int(&arng, c->model == 2 ? N_VAN_COL : N_SEDAN_COL);
   c->stolen = rng_f(&arng) < 0.22f; c->plate_known = 0; c->rams = 0; c->timer = 0; c->close_time = 0;
   c->honk_t = c->wait_t = 0; c->yielding = 0;
+  c->drv_name = rng_int(&arng, 24 * 24); c->drv_checked = 0;
+  { float r = rng_f(&arng); c->drv_record = r < 0.10f ? 1 : (r < 0.17f ? 2 : 0); }   /* suspended licence, warrant */
   make_plate(c);
 }
 
@@ -218,8 +228,16 @@ static void ai_update(Car *c, float dt) {
     for (i = 0; i < G.npeds; i++) {
       Ped *p = &G.peds[i];
       float dx = p->p.x - c->p.x, dz = p->p.z - c->p.z, ah = dx * f.x + dz * f.z, side = dx * rx + dz * rz;
-      if (p->state != PS_CROSS && p->state != PS_FLEE && p->state != PS_DOWN && p->state != PS_RETURN) continue;
+      if (p->state != PS_CROSS && p->state != PS_FLEE && p->state != PS_DOWN && p->state != PS_RETURN &&
+          p->state != PS_SUSPECT_RUN && p->state != PS_SUBDUED && p->state != PS_HELD) continue;
       if (ah > 0 && ah < 14 && fabsf(side) < 3.2f) ahead_lim = fminf(ahead_lim, (ah - 3.5f) * 1.5f);
+    }
+    if (G.on_foot) {   /* the officer walking in the road */
+      float dx = G.me.x - c->p.x, dz = G.me.z - c->p.z, ah = dx * f.x + dz * f.z, side = dx * rx + dz * rz;
+      if (ah > 0 && ah < 16 && fabsf(side) < 3.0f) {
+        ahead_lim = fminf(ahead_lim, (ah - 3.8f) * 1.5f);
+        if (ah < 8 && c->honk_t <= 0 && c->speed < 0.5f) { audio_play(S_HORN, 0.3f, 1.05f); c->honk_t = 6; }
+      }
     }
     /* traffic lights: stop at the line on red, and on yellow unless too close to stop */
     {
@@ -286,8 +304,9 @@ void actors_update(float dt) {
     float dx, dz;
     if (c->state == CS_GONE) { c->timer -= dt; if (c->timer <= 0) car_respawn(c); continue; }
     ai_update(c, dt);
-    dx = c->p.x - G.pl->p.x; dz = c->p.z - G.pl->p.z;
+    { V3 me = player_pos(); dx = c->p.x - me.x; dz = c->p.z - me.z; }
     if (c->state == CS_DRIVE && dx * dx + dz * dz > 420.0f * 420.0f) car_respawn(c);
+    if (c->state == CS_PARKED && i > 2 && dx * dx + dz * dz > 200.0f * 200.0f) car_respawn(c);   /* towed away */
   }
   /* bumps between the player and other cars */
   for (i = 1; i < G.ncars; i++) {
@@ -390,15 +409,28 @@ void actors_draw(M4 view) {
   for (i = 0; i < G.npeds; i++) {
     Ped *p = &G.peds[i];
     float dx = p->p.x - G.cam_eye.x, dz = p->p.z - G.cam_eye.z;
-    float bob = (p->state == PS_WAIT || p->state == PS_IDLE || p->state == PS_WATCH) ? 0 : fabsf(sinf(p->phase)) * 0.06f;
+    int still = p->state == PS_WAIT || p->state == PS_IDLE || p->state == PS_WATCH || p->state == PS_HELD ||
+                p->state == PS_LOITER || p->state == PS_CUFFED;
+    float bob = still ? 0 : fabsf(sinf(p->phase)) * 0.06f;
     M4 mm;
     if (dx * dx + dz * dz > 150.0f * 150.0f) continue;
     mm = m4_mul(view, m4_mul(m4_trans(p->p.x, 0.18f + bob, p->p.z), m4_roty(p->face)));
-    if (p->state == PS_DOWN) mm = m4_mul(mm, m4_mul(m4_trans(0, 0.15f, 0), m4_rotx(-PI / 2)));   /* knocked over */
+    if (p->state == PS_DOWN || p->state == PS_SUBDUED || p->state == PS_HURT)   /* on the ground */
+      mm = m4_mul(mm, m4_mul(m4_trans(0, 0.15f, 0), m4_rotx(-PI / 2)));
+    else if (p->state == PS_FIGHT) mm = m4_mul(mm, m4_rotx(sinf(p->phase) * 0.18f));   /* shoving */
+    else if (p->state == PS_CUFFED) mm = m4_mul(mm, m4_rotx(0.12f));                 /* head down */
     glLoadMatrixf(mm.m);
     mesh_draw(&M_PEDM[p->look]);
   }
+  if (G.on_foot) actors_draw_me(view);
   glLoadMatrixf(view.m);
+}
+
+void actors_draw_me(M4 view) {
+  float bob = fabsf(sinf(G.me_phase)) * (G.me_speed > 0.3f ? 0.07f : 0);
+  M4 mm = m4_mul(view, m4_mul(m4_trans(G.me.x, 0.18f + bob, G.me.z), m4_roty(G.me_yaw)));
+  glLoadMatrixf(mm.m);
+  mesh_draw(&M_COP);
 }
 
 /* the glow of the light bars, added on top of everything (drawn by game.c after the world) */
