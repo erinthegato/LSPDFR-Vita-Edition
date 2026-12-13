@@ -1,0 +1,5 @@
+lspv_test
+shots/
+build-vita/
+sounds/*.raw
+*.o

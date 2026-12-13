@@ -1,0 +1,47 @@
+# LSPDFR: Vita Edition
+
+A standalone police sandbox for the PS Vita: you're a patrol officer in an open city, with GTA 3 style
+low-poly graphics and colour grading. Everything here (code, town, models, sounds) is made for this
+game; nothing comes from GTA or LSPDFR.
+
+This is the first playable prototype: a town to drive around, traffic, people on the sidewalks,
+lights and siren, running plates, traffic stops, pursuits, arrests and callouts from dispatch.
+
+## Play it on your Vita
+
+1. Open **Releases** on the right of this page and download `LSPDFR-Vita.vpk` from the newest one.
+2. Copy it to your Vita and install it with VitaShell.
+3. Your Vita needs `libshacccg.suprx` in `ur0:data/` (every vitaGL game does). If other 3D homebrew
+   like Lights And Sirens Halden 3D already runs, you have it. If not, ShaRKBR33D sets it up.
+
+Every push to `main` builds a new VPK and makes a new release (v0.1, v0.2 ...) when the tests pass.
+
+## Controls
+
+| Button | What it does |
+|---|---|
+| R / L | gas / brake and reverse |
+| Left stick | steer |
+| Right stick | look around |
+| Circle | emergency lights |
+| D-pad up | siren: wail, yelp, off |
+| Square | horn; with the lights on, pull over the car ahead |
+| Select | run the plate of the car ahead |
+| X | give a warning, or arrest a suspect who gave up |
+| D-pad down | call for backup |
+| D-pad right / left | accept / ignore a callout |
+| Start | pause; X there turns the colour grade on and off (the look test) |
+
+## Sound (ElevenLabs)
+
+The sound effects and the dispatcher's voice were made with ElevenLabs. Put the MP3s in
+`sounds/src/` (the list of names is in that folder) and the next build packs them into the game.
+Until they're there, the game makes stand-in sounds in code.
+
+## For developers
+
+- `src/` the game (C, OpenGL 1.x through vitaGL), `src/main_vita.c` the Vita entry point
+- `tests/headless.c` runs the game on Linux without a window and checks it: `make test`
+  (needs `libosmesa6-dev`), screenshots go to `shots/`
+- `vita/CMakeLists.txt` the Vita build: `cmake -S vita -B build-vita && cmake --build build-vita`
+- `tools/` the icon pictures, the sound converter and a small link fix for the Vita
